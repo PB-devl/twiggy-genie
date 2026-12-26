@@ -1,5 +1,5 @@
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -200,14 +200,45 @@ def build_cart(user_id: str):
         "item_count": sum(user_cart.values()),
         "subtotal": subtotal
     }
+# ==========================================
+# AUTHENTICATION HELPER
+# ==========================================
+eval_tokens = {}
+def get_authenticated_user(authorization: str = Header(None)):
 
+    if not authorization:
+        raise HTTPException(
+            status_code=401,
+            detail="Authorization header is missing"
+        )
+
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid authorization format"
+        )
+
+    access_token = authorization.replace("Bearer ", "", 1).strip()
+
+    token_data = eval_tokens.get(access_token)
+
+    if not token_data:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired access token"
+        )
+
+    return token_data["user_id"]
 
 # ==========================================
 # 9. ADD TO CART API
 # ==========================================
 
 @app.post("/cart/items")
-def add_to_cart(request: CartItemRequest):
+def add_to_cart(
+    request: CartItemRequest,
+    user_id: str = Depends(get_authenticated_user)
+):
 
     dish = next(
         (d for d in dishes if d["id"] == request.dish_id),
@@ -220,7 +251,7 @@ def add_to_cart(request: CartItemRequest):
             detail="Dish not found"
         )
 
-    user_cart = carts.setdefault(request.user_id, {})
+    user_cart = carts.setdefault(user_id, {})
 
     new_quantity = (
         user_cart.get(request.dish_id, 0) + request.quantity
@@ -236,7 +267,7 @@ def add_to_cart(request: CartItemRequest):
 
     return {
         "message": "Dish added to cart successfully",
-        "cart": build_cart(request.user_id)
+        "cart": build_cart(user_id)
     }
 
 
@@ -245,7 +276,7 @@ def add_to_cart(request: CartItemRequest):
 # ==========================================
 
 @app.get("/cart")
-def view_cart(user_id: str = "demo-user"):
+def view_cart(user_id: str = Depends(get_authenticated_user)):
 
     return build_cart(user_id)
 
@@ -257,7 +288,7 @@ def view_cart(user_id: str = "demo-user"):
 @app.delete("/cart/items/{dish_id}")
 def remove_from_cart(
     dish_id: str,
-    user_id: str = "demo-user"
+    user_id: str = Depends(get_authenticated_user)
 ):
 
     user_cart = carts.get(user_id, {})
@@ -281,7 +312,7 @@ def remove_from_cart(
 # ==========================================
 
 @app.delete("/cart")
-def clear_cart(user_id: str = "demo-user"):
+def clear_cart(user_id: str = Depends(get_authenticated_user)):
 
     carts[user_id] = {}
 
@@ -320,12 +351,14 @@ def get_cart_snapshot(user_id: str):
 
 # ==========================================
 # 14. ORDER PREVIEW API
-# ==========================================
-
+# =========================================
 @app.post("/orders/preview")
-def preview_order(request: PreviewOrderRequest):
+def preview_order(
+    request: PreviewOrderRequest,
+    user_id: str = Depends(get_authenticated_user)
+):
 
-    user_id = request.user_id
+    
     cart = build_cart(user_id)
 
     if not cart["items"]:
@@ -399,10 +432,11 @@ def preview_order(request: PreviewOrderRequest):
 # ==========================================
 # 15. PLACE ORDER API
 # ==========================================
-
 @app.post("/orders")
-def place_order(request: PlaceOrderRequest):
-
+def place_order(
+    request: PlaceOrderRequest,
+    user_id: str = Depends(get_authenticated_user)
+):
     token = confirmation_tokens.get(request.confirmation_id)
 
     if not token:
@@ -423,13 +457,13 @@ def place_order(request: PlaceOrderRequest):
             detail="Confirmation ID has expired. Preview your order again."
         )
 
-    if token["user_id"] != request.user_id:
+    if token["user_id"] != user_id:
         raise HTTPException(
             status_code=403,
             detail="This confirmation ID belongs to another user"
         )
 
-    if token["cart_snapshot"] != get_cart_snapshot(request.user_id):
+    if token["cart_snapshot"] != get_cart_snapshot(user_id):
         raise HTTPException(
             status_code=400,
             detail="Cart changed. Please preview your order again."
@@ -448,8 +482,8 @@ def place_order(request: PlaceOrderRequest):
 
     order = {
         "order_id": order_id,
-        "user_id": request.user_id,
-        "items": build_cart(request.user_id)["items"],
+        "user_id": user_id,
+        "items": build_cart(user_id)["items"],
         "total": token["total"],
         "status": "confirmed",
         "created_at": datetime.now(timezone.utc).isoformat()
@@ -458,7 +492,7 @@ def place_order(request: PlaceOrderRequest):
     orders[order_id] = order
 
     # Clear cart after successful order
-    carts[request.user_id] = {}
+    carts[user_id] = {}
 
     return {
         "message": "Order placed successfully!",
@@ -473,8 +507,9 @@ def place_order(request: PlaceOrderRequest):
 @app.get("/orders/{order_id}")
 def track_order(
     order_id: str,
-    user_id: str = "demo-user"
+    user_id: str = Depends(get_authenticated_user)
 ):
+
 
     order = orders.get(order_id)
 
@@ -497,8 +532,9 @@ def track_order(
 @app.post("/orders/{order_id}/cancel")
 def cancel_order(
     order_id: str,
-    user_id: str = "demo-user"
+    user_id: str = Depends(get_authenticated_user)
 ):
+
 
     order = orders.get(order_id)
 
@@ -520,4 +556,32 @@ def cancel_order(
         "message": "Order cancelled successfully",
         "order_id": order_id,
         "status": order["status"]
+    }
+
+# ==========================================
+#
+
+@app.post("/api/eval/token")
+def create_eval_token(profile: dict):
+
+    if not profile:
+        raise HTTPException(
+            status_code=400,
+            detail="Profile information is required"
+        )
+
+    access_token = secrets.token_urlsafe(32)
+
+    user_id = "user_" + secrets.token_hex(8)
+
+    eval_tokens[access_token] = {
+        "user_id": user_id,
+        "profile": profile
+    }
+
+    return {
+        "access_token": access_token,
+        "token": access_token,
+        "token_type": "bearer",
+        "user_id": user_id
     }
