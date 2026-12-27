@@ -1,10 +1,10 @@
-
+import urllib.error
 from mcp.server.fastmcp import FastMCP, Context
 import uvicorn
 import json
 import urllib.request
 import urllib.parse
-import urllib.error
+from intent_engine import process_food_request
 
 
 # ==========================================
@@ -98,6 +98,31 @@ def api_request(
             f"Backend connection failed: {error}"
         )
 
+# ==========================================
+# 4. NATURAL LANGUAGE FOOD SEARCH
+# ==========================================
+
+@mcp.tool()
+def find_food(
+    text: str,
+    city: str,
+    diet: str = "",
+    allergens: list[str] = []
+) -> dict:
+    """
+    Understand a natural-language food request.
+    Filter dishes by city, diet, allergens, spice and budget.
+    """
+
+    profile = {
+        "city": city,
+        "diet": diet,
+        "allergens": allergens
+    }
+
+    result = process_food_request(text, profile)
+
+    return result
 
 # ==========================================
 # 4. HEALTH CHECK

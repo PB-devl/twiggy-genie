@@ -1,7 +1,5 @@
-
 import re
-from backend.data import restaurants, dishes
-
+from data import restaurants, dishes
 
 # ==========================================
 # 1. DIET CHECK
