@@ -1,3 +1,5 @@
+import os
+from mcp.server.fastmcp import FastMCP, Context
 import urllib.error
 from mcp.server.fastmcp import FastMCP, Context
 import uvicorn
@@ -25,25 +27,26 @@ mcp = FastMCP(
 # ==========================================
 
 def get_access_token(ctx: Context) -> str:
+    # First try the incoming MCP request header
+    try:
+        request = ctx.request_context.request
+        if request is not None:
+            authorization = request.headers.get("authorization", "")
 
-    request = ctx.request_context.request
+            if authorization.lower().startswith("bearer "):
+                token = authorization[7:].strip()
+                if token:
+                    return token
+    except Exception:
+        pass
 
-    if request is None:
-        raise ValueError("HTTP request context is missing")
+    # Fallback to the token loaded when the MCP server starts
+    access_token = os.getenv("TWIGGY_ACCESS_TOKEN", "").strip()
 
-    authorization = request.headers.get("authorization", "")
+    if access_token:
+        return access_token
 
-    if not authorization.startswith("Bearer "):
-        raise ValueError("Missing or invalid Bearer token")
-
-    access_token = authorization[len("Bearer "):].strip()
-
-    if not access_token:
-        raise ValueError("Bearer token is empty")
-
-    return access_token
-
-
+    raise ValueError("Missing or invalid Bearer token")
 # ==========================================
 # 3. FASTAPI COMMUNICATION
 # ==========================================
