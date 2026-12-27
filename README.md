@@ -142,12 +142,16 @@ The MCP tools have been tested using MCP Inspector.
 
 The authenticated ordering workflow has been verified:
 
-1. Add dishes to cart.
-2. View cart.
-3. Preview order.
-4. Place order.
-5. Track order.
-6. Cancel order.
+1. find_food
+2. health_check
+3. search_restaurants
+4. get_menu
+5. add_to_cart
+6. view_cart
+7. preview_order
+8. place_order
+9. track_order
+10. cancel_order
 
 ##  GitHub Repository
 
