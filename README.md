@@ -12,7 +12,7 @@ Users can search for dishes, explore restaurants, add items to their cart, previ
 
 ---
 
-## 👨‍💻 Developer
+##  Developer
 
 - **Developer:** Palak Bajpai
 - **GitHub:** [PB-devl](https://github.com/PB-devl)
@@ -22,7 +22,7 @@ Users can search for dishes, explore restaurants, add items to their cart, previ
 
 ---
 
-## 🚀 Features
+##  Features
 
 ### 1. AI-Powered Food Discovery
 - Understand natural-language food requests.
@@ -57,7 +57,7 @@ Users can search for dishes, explore restaurants, add items to their cart, previ
 
 ---
 
-## 🧰 Technology Stack
+##  Technology Stack
 
 | Layer | Technology |
 |---|---|
@@ -105,7 +105,7 @@ Users can search for dishes, explore restaurants, add items to their cart, previ
 
 ---
 
-## 📁 Project Structure
+##  Project Structure
 
 ```text
 twiggy-genie/
@@ -138,7 +138,7 @@ twiggy-genie/
 
 ---
 
-## 📊 Dataset Overview
+##  Dataset Overview
 
 Twiggy Genie uses a structured food dataset.
 
@@ -152,7 +152,7 @@ The dataset contains restaurant details, dish names, categories, prices, dietary
 
 ---
 
-## 🔌 MCP Tools
+##  MCP Tools
 
 The MCP server exposes the following tools:
 
@@ -171,7 +171,7 @@ The MCP server exposes the following tools:
 
 ---
 
-## ⚙️ Installation and Local Setup
+##  Installation and Local Setup
 
 ### Prerequisites
 
@@ -305,7 +305,7 @@ Keep the backend and MCP server running while testing.
 
 ---
 
-## 🔐 Authentication and Security
+##  Authentication and Security
 
 Twiggy Genie uses Bearer Token authentication for protected cart and order APIs.
 
@@ -326,7 +326,7 @@ Security practices:
 
 ---
 
-## 🧪 Testing and Evaluation
+##  Testing and Evaluation
 
 Run the backend evaluation script from the project root:
 
@@ -340,7 +340,7 @@ Dataset validation covers restaurant, dish, and intent records.
 
 ---
 
-## 🌐 Deployment
+##  Deployment
 
 Planned deployment architecture:
 
@@ -354,7 +354,7 @@ Planned deployment architecture:
 
 ---
 
-## 🎯 Competition Objective
+##  Competition Objective
 
 The goal of Twiggy Genie is to demonstrate how users can order food directly through AI assistants using the Model Context Protocol.
 
@@ -370,7 +370,7 @@ Twiggy Genie combines:
 
 ---
 
-## 🔮 Future Enhancements
+##  Future Enhancements
 
 - Integration with more MCP-compatible AI assistants.
 - Live restaurant availability.
@@ -381,10 +381,18 @@ Twiggy Genie combines:
 
 ---
 
-## 📜 Copyright
+##  Copyright
 
 **© 2026 Palak Bajpai (PB-devl). All Rights Reserved.**
 
 Twiggy Genie was developed for the Twiggy Genie MCP Competition.
 
+:::writing{variant="standard" id="72519"}
+##  Live Demo
+
+- **Frontend:** https://twiggy-genie-frontend-olive.vercel.app/
+- **Backend API:** https://twiggy-genie-backend-xg7w.onrender.com
+- **Backend Health:** https://twiggy-genie-backend-xg7w.onrender.com/health
+
+> Note: The frontend and backend are deployed. The MCP server is currently available for local development and testing.
 :::
