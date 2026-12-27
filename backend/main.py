@@ -1,7 +1,9 @@
 from backend.data import restaurants, dishes
+
 from fastapi import FastAPI, HTTPException, Query, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+
 import secrets
 from datetime import datetime, timedelta, timezone
 
@@ -12,8 +14,8 @@ from datetime import datetime, timedelta, timezone
 
 app = FastAPI(
     title="Twiggy Genie API",
-    description="AI-powered food ordering backend",
-    version="1.0.0"
+    description="AI-powered food ordering backend over MCP",
+    version="1.4.0"
 )
 
 app.add_middleware(
@@ -36,7 +38,130 @@ orders = {}
 
 
 # ==========================================
-# 3. REQUEST MODELS
+# 3. DATA LOOKUP HELPERS
+# ==========================================
+
+restaurant_lookup = {
+    restaurant["id"]: restaurant
+    for restaurant in restaurants
+}
+
+
+def get_dish(dish_id: str):
+    return next(
+        (dish for dish in dishes if dish["id"] == dish_id),
+        None
+    )
+
+
+def get_restaurant(restaurant_id: str):
+    return restaurant_lookup.get(restaurant_id)
+
+
+def enrich_dish(dish: dict):
+    restaurant = get_restaurant(dish["restaurant_id"]) or {}
+
+    return {
+        **dish,
+        "restaurant_name": restaurant.get("name", "Unknown Restaurant"),
+        "city": restaurant.get("city", "Unknown City"),
+        "cuisine": restaurant.get("cuisine", "Unknown"),
+        "restaurant_is_open": restaurant.get("is_open", False)
+    }
+
+
+def is_restaurant_open(restaurant: dict) -> bool:
+    status = restaurant.get("is_open", True)
+
+    if isinstance(status, bool):
+        return status
+
+    if isinstance(status, str):
+        return status.strip().lower() in (
+            "true", "yes", "open", "1"
+        )
+
+    return bool(status)
+
+
+def get_cart_restaurant_ids(user_id: str):
+    restaurant_ids = set()
+
+    for dish_id in carts.get(user_id, {}):
+        dish = get_dish(dish_id)
+
+        if dish:
+            restaurant_ids.add(dish["restaurant_id"])
+
+    return restaurant_ids
+
+
+def validate_cart_restaurants(user_id: str):
+    restaurant_ids = get_cart_restaurant_ids(user_id)
+
+    if not restaurant_ids:
+        raise HTTPException(
+            status_code=400,
+            detail="No valid restaurant found in your cart"
+        )
+
+    selected_restaurants = []
+
+    for restaurant_id in sorted(restaurant_ids):
+
+        restaurant = get_restaurant(restaurant_id)
+
+        if not restaurant:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Restaurant {restaurant_id} not found"
+            )
+
+        if not is_restaurant_open(restaurant):
+            raise HTTPException(
+                status_code=400,
+                detail=f"{restaurant.get('name', 'Restaurant')} is currently closed"
+            )
+
+        selected_restaurants.append(restaurant)
+
+    return selected_restaurants
+
+
+# ==========================================
+# 4. DIET NORMALIZATION
+# ==========================================
+
+def normalize_veg_type(value: str | None):
+
+    if not value:
+        return None
+
+    normalized = (
+        value.strip()
+        .lower()
+        .replace("-", "")
+        .replace("_", "")
+        .replace(" ", "")
+    )
+
+    if normalized in ("veg", "vegetarian"):
+        return "veg"
+
+    if normalized in ("nonveg", "nonvegetarian"):
+        return "nonveg"
+
+    if normalized in ("any", "all"):
+        return None
+
+    raise HTTPException(
+        status_code=400,
+        detail="Invalid veg_type. Use veg, nonveg, or any."
+    )
+
+
+# ==========================================
+# 5. REQUEST MODELS
 # ==========================================
 
 class CartItemRequest(BaseModel):
@@ -60,73 +185,87 @@ class PlaceOrderRequest(BaseModel):
 
 
 # ==========================================
-# 4. AUTHENTICATION
+# 6. AUTHENTICATION
 # ==========================================
 
 def get_authenticated_user(
     authorization: str = Header(None)
 ):
+
     if not authorization:
         raise HTTPException(
             status_code=401,
             detail="Authorization header is missing"
         )
 
-    if not authorization.startswith("Bearer "):
+    scheme, separator, access_token = authorization.partition(" ")
+
+    if (
+        not separator
+        or scheme.lower() != "bearer"
+        or not access_token.strip()
+    ):
         raise HTTPException(
             status_code=401,
             detail="Invalid authorization format"
         )
 
-    access_token = authorization.replace(
-        "Bearer ", "", 1
-    ).strip()
-
-    token_data = eval_tokens.get(access_token)
+    token_data = eval_tokens.get(access_token.strip())
 
     if not token_data:
         raise HTTPException(
             status_code=401,
-            detail="Invalid or expired access token"
+            detail="Invalid or expired access token. Generate a new token."
         )
 
     return token_data["user_id"]
 
 
 # ==========================================
-# 5. CART HELPER
+# 7. CART HELPER
 # ==========================================
 
 def build_cart(user_id: str):
 
     user_cart = carts.get(user_id, {})
+
     items = []
     subtotal = 0
+    valid_item_count = 0
 
     for dish_id, quantity in user_cart.items():
 
-        dish = next(
-            (d for d in dishes if d["id"] == dish_id),
-            None
-        )
+        dish = get_dish(dish_id)
 
-        if dish:
-            line_total = dish["price"] * quantity
-            subtotal += line_total
+        if not dish:
+            continue
 
-            items.append({
-                "dish_id": dish_id,
-                "name": dish["name"],
-                "price": dish["price"],
-                "quantity": quantity,
-                "line_total": line_total,
-                "restaurant_id": dish["restaurant_id"]
-            })
+        quantity = int(quantity)
+
+        if quantity <= 0:
+            continue
+
+        line_total = dish["price"] * quantity
+        subtotal += line_total
+        valid_item_count += quantity
+
+        enriched = enrich_dish(dish)
+
+        items.append({
+            "dish_id": dish_id,
+            "name": dish["name"],
+            "price": dish["price"],
+            "quantity": quantity,
+            "line_total": line_total,
+            "restaurant_id": dish["restaurant_id"],
+            "restaurant_name": enriched["restaurant_name"],
+            "city": enriched["city"]
+        })
 
     return {
         "user_id": user_id,
         "items": items,
-        "item_count": sum(user_cart.values()),
+        "item_count": valid_item_count,
         "subtotal": subtotal
     }
 
@@ -136,19 +275,22 @@ def get_cart_snapshot(user_id: str):
 
 
 # ==========================================
-# 6. HOME AND HEALTH
+# 8. HOME AND HEALTH
 # ==========================================
 
 @app.get("/")
 def home():
+
     return {
         "message": "Welcome to Twiggy Genie API!",
-        "status": "running"
+        "status": "running",
+        "version": "1.4.0"
     }
 
 
 @app.get("/health")
 def health():
+
     return {
         "status": "healthy",
         "restaurants": len(restaurants),
@@ -157,7 +299,7 @@ def health():
 
 
 # ==========================================
-# 7. RESTAURANT SEARCH
+# 9. RESTAURANT SEARCH
 # ==========================================
 
 @app.get("/restaurants")
@@ -166,26 +308,36 @@ def search_restaurants(
     cuisine: str | None = None,
     query: str | None = None
 ):
+
     results = restaurants
 
     if city:
+        city_text = city.strip().casefold()
+
         results = [
             r for r in results
-            if r["city"].lower() == city.lower()
+            if city_text == r.get("city", "").casefold()
         ]
 
     if cuisine:
+        cuisine_text = cuisine.strip().casefold()
+
         results = [
             r for r in results
-            if cuisine.lower() in r["cuisine"].lower()
+            if cuisine_text in r.get("cuisine", "").casefold()
         ]
 
     if query:
+        search_text = query.strip().casefold()
+
         results = [
             r for r in results
-            if query.lower() in (
-                r["name"] + " " + r["description"]
-            ).lower()
+            if search_text in (
+                r.get("name", "") + " " +
+                r.get("description", "") + " " +
+                r.get("cuisine", "") + " " +
+                r.get("city", "")
+            ).casefold()
         ]
 
     return {
@@ -195,16 +347,13 @@ def search_restaurants(
 
 
 # ==========================================
-# 8. RESTAURANT MENU
+# 10. RESTAURANT MENU
 # ==========================================
 
 @app.get("/restaurants/{restaurant_id}/menu")
 def get_menu(restaurant_id: str):
 
-    restaurant = next(
-        (r for r in restaurants if r["id"] == restaurant_id),
-        None
-    )
+    restaurant = get_restaurant(restaurant_id)
 
     if not restaurant:
         raise HTTPException(
@@ -213,7 +362,8 @@ def get_menu(restaurant_id: str):
         )
 
     menu = [
-        dish for dish in dishes
+        enrich_dish(dish)
+        for dish in dishes
         if dish["restaurant_id"] == restaurant_id
     ]
 
@@ -225,40 +375,61 @@ def get_menu(restaurant_id: str):
 
 
 # ==========================================
-# 9. DISH SEARCH
+# 11. DISH SEARCH
 # ==========================================
 
 @app.get("/dishes/search")
 def search_dishes(
     query: str = Query(..., min_length=1),
     veg_type: str | None = None,
-    max_price: int | None = None
+    max_price: int | None = Query(default=None, ge=0)
 ):
+
+    search_text = query.strip().casefold()
+
+    if not search_text:
+        raise HTTPException(
+            status_code=400,
+            detail="Please enter a dish name."
+        )
+
+    normalized_diet = normalize_veg_type(veg_type)
+
     results = [
         dish for dish in dishes
-        if query.lower() in dish["name"].lower()
+        if search_text in dish.get("name", "").strip().casefold()
     ]
 
-    if veg_type:
+    if normalized_diet:
         results = [
-            d for d in results
-            if d["veg_type"].lower() == veg_type.lower()
+            dish for dish in results
+            if dish.get("veg_type", "").strip().lower()
+            .replace("-", "")
+            .replace("_", "")
+            .replace(" ", "") == normalized_diet
         ]
 
     if max_price is not None:
         results = [
-            d for d in results
-            if d["price"] <= max_price
+            dish for dish in results
+            if dish["price"] <= max_price
         ]
 
+    enriched_results = [
+        enrich_dish(dish)
+        for dish in results
+    ]
+
     return {
-        "count": len(results),
-        "dishes": results
+        "count": len(enriched_results),
+        "query": query.strip(),
+        "veg_type": normalized_diet or "any",
+        "dishes": enriched_results
     }
 
 
 # ==========================================
-# 10. ADD TO CART
+# 12. ADD TO CART
 # ==========================================
 
 @app.post("/cart/items")
@@ -267,10 +438,7 @@ def add_to_cart(
     user_id: str = Depends(get_authenticated_user)
 ):
 
-    dish = next(
-        (d for d in dishes if d["id"] == request.dish_id),
-        None
-    )
+    dish = get_dish(request.dish_id)
 
     if not dish:
         raise HTTPException(
@@ -281,7 +449,8 @@ def add_to_cart(
     user_cart = carts.setdefault(user_id, {})
 
     new_quantity = (
-        user_cart.get(request.dish_id, 0) + request.quantity
+        user_cart.get(request.dish_id, 0)
+        + request.quantity
     )
 
     if new_quantity > 50:
@@ -299,18 +468,19 @@ def add_to_cart(
 
 
 # ==========================================
-# 11. VIEW CART
+# 13. VIEW CART
 # ==========================================
 
 @app.get("/cart")
 def view_cart(
     user_id: str = Depends(get_authenticated_user)
 ):
+
     return build_cart(user_id)
 
 
 # ==========================================
-# 12. UPDATE CART QUANTITY
+# 14. UPDATE CART QUANTITY
 # ==========================================
 
 @app.put("/cart/items/{dish_id}")
@@ -345,7 +515,7 @@ def update_cart_quantity(
 
 
 # ==========================================
-# 13. REMOVE ITEM FROM CART
+# 15. REMOVE ITEM FROM CART
 # ==========================================
 
 @app.delete("/cart/items/{dish_id}")
@@ -371,7 +541,7 @@ def remove_from_cart(
 
 
 # ==========================================
-# 14. CLEAR CART
+# 16. CLEAR CART
 # ==========================================
 
 @app.delete("/cart")
@@ -388,7 +558,7 @@ def clear_cart(
 
 
 # ==========================================
-# 15. ORDER PREVIEW
+# 17. ORDER PREVIEW - MULTIPLE RESTAURANTS
 # ==========================================
 
 @app.post("/orders/preview")
@@ -399,66 +569,75 @@ def preview_order(
 
     cart = build_cart(user_id)
 
+    print("\n========== ORDER PREVIEW DEBUG ==========")
+    print("USER:", user_id)
+    print("CART ITEMS:", cart["items"])
+    print("CART TOTAL:", cart["subtotal"])
+
     if not cart["items"]:
         raise HTTPException(
             status_code=400,
-            detail="Your cart is empty"
+            detail="Your cart is empty. Please add dishes before checkout."
         )
 
-    restaurant_ids = {
-        item["restaurant_id"] for item in cart["items"]
-    }
+    # Validate every restaurant in the cart.
+    selected_restaurants = validate_cart_restaurants(user_id)
 
-    if len(restaurant_ids) > 1:
-        raise HTTPException(
-            status_code=400,
-            detail="Please order from one restaurant at a time"
-        )
-
-    restaurant_id = next(iter(restaurant_ids))
-
-    restaurant = next(
-        (r for r in restaurants if r["id"] == restaurant_id),
-        None
-    )
-
-    if not restaurant:
-        raise HTTPException(
-            status_code=404,
-            detail="Restaurant not found"
-        )
-
-    if not restaurant["is_open"]:
-        raise HTTPException(
-            status_code=400,
-            detail="Restaurant is currently closed"
-        )
+    restaurant_names = [
+        restaurant["name"]
+        for restaurant in selected_restaurants
+    ]
 
     total = cart["subtotal"]
 
     confirmation_id = secrets.token_urlsafe(24)
 
     expires_at = (
-        datetime.now(timezone.utc) + timedelta(minutes=5)
+        datetime.now(timezone.utc)
+        + timedelta(minutes=5)
     )
 
     confirmation_tokens[confirmation_id] = {
         "user_id": user_id,
         "cart_snapshot": get_cart_snapshot(user_id),
         "total": total,
+        "restaurant_ids": list(get_cart_restaurant_ids(user_id)),
         "expires_at": expires_at,
         "used": False
     }
+
+    restaurant_display = (
+        restaurant_names[0]
+        if len(restaurant_names) == 1
+        else f"{len(restaurant_names)} restaurants"
+    )
+
+    print("RESTAURANTS:", restaurant_names)
+    print("PREVIEW SUCCESS:", confirmation_id)
+    print("=========================================\n")
 
     return {
         "message": "Order preview generated",
         "confirmation_id": confirmation_id,
         "expires_at": expires_at.isoformat(),
-        "restaurant": restaurant["name"],
+
+        # Keep this field for existing frontend compatibility.
+        "restaurant": restaurant_display,
+
+        # New multiple-restaurant information.
+        "restaurants": restaurant_names,
+
+        "city": (
+            selected_restaurants[0].get("city", "")
+            if len(selected_restaurants) == 1
+            else "Multiple locations"
+        ),
+
         "items": cart["items"],
         "subtotal": total,
         "total": total,
         "requires_extra_confirmation": total > 2000,
+
         "confirmation_message": (
             "Your order exceeds Rs. 2000. Please ask the user "
             "for an additional explicit confirmation."
@@ -469,7 +648,7 @@ def preview_order(
 
 
 # ==========================================
-# 16. PLACE ORDER
+# 18. PLACE ORDER
 # ==========================================
 
 @app.post("/orders")
@@ -483,7 +662,7 @@ def place_order(
     if not token:
         raise HTTPException(
             status_code=400,
-            detail="Invalid confirmation ID"
+            detail="Invalid confirmation ID. Please preview your order again."
         )
 
     if token["used"]:
@@ -504,16 +683,35 @@ def place_order(
             detail="This confirmation ID belongs to another user"
         )
 
-    if token["cart_snapshot"] != get_cart_snapshot(user_id):
+    current_cart = get_cart_snapshot(user_id)
+
+    if token["cart_snapshot"] != current_cart:
         raise HTTPException(
             status_code=400,
             detail="Cart changed. Please preview your order again."
+        )
+
+    if not current_cart:
+        raise HTTPException(
+            status_code=400,
+            detail="Your cart is empty"
         )
 
     if token["total"] > 2000 and not request.confirm_over_2000:
         raise HTTPException(
             status_code=400,
             detail="Additional confirmation required for orders above Rs. 2000"
+        )
+
+    # Recheck restaurant availability before placing the order.
+    selected_restaurants = validate_cart_restaurants(user_id)
+
+    current_cart_details = build_cart(user_id)
+
+    if not current_cart_details["items"]:
+        raise HTTPException(
+            status_code=400,
+            detail="No valid dishes found in your cart"
         )
 
     token["used"] = True
@@ -523,7 +721,11 @@ def place_order(
     order = {
         "order_id": order_id,
         "user_id": user_id,
-        "items": build_cart(user_id)["items"],
+        "items": current_cart_details["items"],
+        "restaurants": [
+            restaurant["name"]
+            for restaurant in selected_restaurants
+        ],
         "total": token["total"],
         "status": "confirmed",
         "created_at": datetime.now(timezone.utc).isoformat()
@@ -540,7 +742,7 @@ def place_order(
 
 
 # ==========================================
-# 17. TRACK ORDER
+# 19. TRACK ORDER
 # ==========================================
 
 @app.get("/orders/{order_id}")
@@ -564,7 +766,7 @@ def track_order(
 
 
 # ==========================================
-# 18. CANCEL ORDER
+# 20. CANCEL ORDER
 # ==========================================
 
 @app.post("/orders/{order_id}/cancel")
@@ -597,7 +799,7 @@ def cancel_order(
 
 
 # ==========================================
-# 19. EVALUATION TOKEN
+# 21. EVALUATION TOKEN
 # ==========================================
 
 @app.post("/api/eval/token")
@@ -614,7 +816,8 @@ def create_eval_token(profile: dict):
 
     eval_tokens[access_token] = {
         "user_id": user_id,
-        "profile": profile
+        "profile": profile,
+        "created_at": datetime.now(timezone.utc).isoformat()
     }
 
     return {

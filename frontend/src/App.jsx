@@ -1,889 +1,1957 @@
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
 
-const API = "http://127.0.0.1:8000";
+const API = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
+const PAGE_SIZE = 12;
+const CHAT_PAGE_SIZE = 12;
+
+const DEMO_PROFILE = {
+  name: "Twiggy Genie User",
+  email: "demo@twiggygenie.app"
+};
+
+// ==========================================
+// HELPERS
+// ==========================================
 
 function getDishEmoji(name = "") {
-  const dish = name.toLowerCase();
+  const dish = String(name).toLowerCase();
 
-  if (dish.includes("dosa")) return "🥞";
+  if (dish.includes("dosa") || dish.includes("idli")) return "🥞";
+  if (dish.includes("biryani") || dish.includes("rice") || dish.includes("pulao")) return "🍚";
   if (dish.includes("pizza")) return "🍕";
   if (dish.includes("burger")) return "🍔";
-  if (dish.includes("biryani")) return "🍛";
-  if (dish.includes("cake")) return "🎂";
-  if (dish.includes("idli")) return "⚪";
   if (dish.includes("sandwich")) return "🥪";
-  if (dish.includes("noodles")) return "🍜";
-  if (dish.includes("pasta")) return "🍝";
+  if (dish.includes("cake") || dish.includes("pastry") || dish.includes("sweet")) return "🍰";
   if (dish.includes("ice cream")) return "🍨";
-  if (dish.includes("paneer")) return "🧀";
-  if (dish.includes("chicken")) return "🍗";
+  if (dish.includes("noodle") || dish.includes("pasta")) return "🍜";
+  if (dish.includes("chicken") || dish.includes("fish") || dish.includes("egg")) return "🍗";
+  if (dish.includes("chaat") || dish.includes("samosa")) return "🥙";
+  if (dish.includes("coffee") || dish.includes("tea")) return "☕";
 
   return "🍽️";
 }
 
+function formatMoney(value) {
+  return `₹${Number(value || 0).toLocaleString("en-IN")}`;
+}
+
+function dishId(dish) {
+  return dish?.dish_id ?? dish?.id ?? dish?.DISH_ID ?? "";
+}
+
+function dishName(dish) {
+  return dish?.name ?? dish?.dish_name ?? dish?.title ?? "Food item";
+}
+
+function dishPrice(dish) {
+  return Number(dish?.price ?? dish?.unit_price ?? dish?.display_price ?? 0);
+}
+
+function cartItemId(item) {
+  return item?.dish_id ?? item?.id ?? item?.dish?.dish_id ?? "";
+}
+
+function cartItemName(item) {
+  return item?.name ?? item?.dish_name ?? item?.dish?.name ?? "Food item";
+}
+
+function cartItemPrice(item) {
+  return Number(item?.price ?? item?.unit_price ?? item?.dish?.price ?? 0);
+}
+
+function cartItemQuantity(item) {
+  return Number(item?.quantity ?? item?.qty ?? 1);
+}
+
+function unwrapList(data) {
+  if (Array.isArray(data)) return data;
+
+  for (const key of ["dishes", "items", "results", "data"]) {
+    if (Array.isArray(data?.[key])) return data[key];
+  }
+
+  return [];
+}
+
+function normalizeCart(data) {
+  if (Array.isArray(data)) return data;
+
+  for (const key of ["items", "cart_items", "dishes"]) {
+    if (Array.isArray(data?.[key])) return data[key];
+  }
+
+  if (Array.isArray(data?.cart?.items)) return data.cart.items;
+
+  return [];
+}
+
+function normalizeOrderResponse(data) {
+  const order =
+    data?.order ||
+    data?.data?.order ||
+    data?.data ||
+    data ||
+    {};
+
+  return {
+    ...order,
+    order_id:
+      order.order_id ||
+      order.orderId ||
+      data?.order_id ||
+      data?.orderId ||
+      "",
+    status:
+      order.status ||
+      order.order_status ||
+      data?.status ||
+      data?.order_status ||
+      "Status unavailable",
+    total: order.total ?? data?.total,
+    message: data?.message || order.message || ""
+  };
+}
+
+function isCancelledStatus(status) {
+  const normalized = String(status || "").trim().toLowerCase();
+
+  return [
+    "cancelled",
+    "canceled",
+    "cancel",
+    "cancellation",
+    "order cancelled",
+    "order canceled"
+  ].includes(normalized);
+}
+
+// ==========================================
+// MAIN APP
+// ==========================================
+
 function App() {
+  const [token, setToken] = useState("");
+  const [authLoading, setAuthLoading] = useState(true);
+
   const [query, setQuery] = useState("");
-  const [diet, setDiet] = useState("veg");
+  const [diet, setDiet] = useState("any");
 
-  const [results, setResults] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-
-  const [accessToken, setAccessToken] = useState("");
-  const [tokenLoading, setTokenLoading] = useState(true);
+  const [dishes, setDishes] = useState([]);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searched, setSearched] = useState(false);
 
   const [cart, setCart] = useState([]);
-  const [cartMessage, setCartMessage] = useState("");
-  const [updatingDish, setUpdatingDish] = useState("");
+  const [cartLoading, setCartLoading] = useState(false);
+  const [busyId, setBusyId] = useState("");
 
-  const [orderPreview, setOrderPreview] = useState(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
-
+  const [preview, setPreview] = useState(null);
   const [orderResult, setOrderResult] = useState(null);
-  const [placingOrder, setPlacingOrder] = useState(false);
-  const [confirmHighValue, setConfirmHighValue] = useState(false);
+  const [tracking, setTracking] = useState(null);
+  const [orderIdInput, setOrderIdInput] = useState("");
 
-  const [trackedOrder, setTrackedOrder] = useState(null);
-  const [trackingOrder, setTrackingOrder] = useState(false);
-  const [cancellingOrder, setCancellingOrder] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
 
-  // ==========================================
-  // 1. GENERATE TOKEN
-  // ==========================================
+  const [chatInput, setChatInput] = useState("");
+  const [chatBusy, setChatBusy] = useState(false);
 
-  useEffect(() => {
-    const createToken = async () => {
-      try {
-        const response = await fetch(`${API}/api/eval/token`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            name: "Twiggy User",
-            email: "twiggy@example.com",
-          }),
-        });
+  const [chatMessages, setChatMessages] = useState([
+    {
+      id: 1,
+      role: "bot",
+      text: "Hi! I'm Twiggy Genie 🍊 Tell me what you'd like to eat. For example, '2 dosa' or 'show paneer'."
+    }
+  ]);
 
-        const data = await response.json();
+  const [chatChoices, setChatChoices] = useState([]);
+  const [chatPending, setChatPending] = useState(null);
+  const [chatOrderConfirmation, setChatOrderConfirmation] = useState(false);
+  const [cancelMode, setCancelMode] = useState(false);
 
-        if (!response.ok) {
-          throw new Error(data.detail || "Token generation failed");
-        }
+  const chatEndRef = useRef(null);
 
-        const token = data.access_token || data.token;
+  // ========================================
+  // CHAT MESSAGE
+  // ========================================
 
-        if (!token) {
-          throw new Error("Access token not received");
-        }
-
-        setAccessToken(token);
-      } catch (err) {
-        setError(err.message);
-      } finally {
-        setTokenLoading(false);
+  const addChatMessage = useCallback((role, text) => {
+    setChatMessages(previous => [
+      ...previous,
+      {
+        id: `${Date.now()}-${Math.random()}`,
+        role,
+        text
       }
-    };
-
-    createToken();
+    ]);
   }, []);
 
-  // ==========================================
-  // 2. AUTH HEADERS
-  // ==========================================
+  // ========================================
+  // LOAD CART
+  // ========================================
 
-  const authHeaders = () => ({
-    Authorization: `Bearer ${accessToken}`,
-  });
+  const loadCart = useCallback(async activeToken => {
+    if (!activeToken) return;
 
-  // ==========================================
-  // 3. SEARCH FOOD
-  // ==========================================
+    setCartLoading(true);
 
-  const searchFood = async () => {
-    if (!query.trim()) {
-      setError("Please enter a dish name.");
+    try {
+      const data = await request(
+        "/cart",
+        { method: "GET" },
+        activeToken
+      );
+
+      setCart(normalizeCart(data));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setCartLoading(false);
+    }
+  }, []);
+
+  // ========================================
+  // AUTHENTICATION
+  // ========================================
+
+  useEffect(() => {
+    let active = true;
+
+    async function initialize() {
+      try {
+        const data = await request("/api/eval/token", {
+          method: "POST",
+          body: JSON.stringify(DEMO_PROFILE)
+        });
+
+        const newToken = data?.access_token || data?.token;
+
+        if (!newToken) {
+          throw new Error("The server did not return an access token.");
+        }
+
+        if (!active) return;
+
+        setToken(newToken);
+        await loadCart(newToken);
+
+      } catch (err) {
+        if (active) setError(err.message);
+      } finally {
+        if (active) setAuthLoading(false);
+      }
+    }
+
+    initialize();
+
+    return () => {
+      active = false;
+    };
+  }, [loadCart]);
+
+  // ========================================
+  // CHAT AUTO SCROLL
+  // ========================================
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "end"
+    });
+  }, [chatMessages, chatChoices, chatBusy]);
+
+  // ========================================
+  // TOTAL
+  // ========================================
+
+  const total = useMemo(() => {
+    return cart.reduce(
+      (sum, item) =>
+        sum + cartItemPrice(item) * cartItemQuantity(item),
+      0
+    );
+  }, [cart]);
+
+  const basketCount = useMemo(() => {
+    return cart.reduce(
+      (sum, item) => sum + cartItemQuantity(item),
+      0
+    );
+  }, [cart]);
+
+  // ========================================
+  // NAVIGATION
+  // ========================================
+
+  const scrollToSection = id => {
+    document.getElementById(id)?.scrollIntoView({
+      behavior: "smooth",
+      block: "start"
+    });
+  };
+
+  // ========================================
+  // SEARCH DISHES
+  // ========================================
+
+  const searchDishes = async (
+    searchText = query,
+    selectedDiet = diet
+  ) => {
+    const clean = searchText.trim();
+
+    if (!clean) {
+      setError("Please enter a dish name to search.");
       return;
     }
 
-    setLoading(true);
     setError("");
-    setResults([]);
-
-    setOrderResult(null);
-    setTrackedOrder(null);
-    setOrderPreview(null);
+    setMessage("");
+    setSearchLoading(true);
+    setSearched(true);
+    setVisibleCount(PAGE_SIZE);
+    setDishes([]);
 
     try {
       const params = new URLSearchParams({
-        query: query.trim(),
+        query: clean,
+        veg_type: selectedDiet
       });
 
-      if (diet === "veg" || diet === "nonveg") {
-        params.append(
-          "veg_type",
-          diet === "nonveg" ? "non-veg" : "veg"
+      const data = await request(
+        `/dishes/search?${params.toString()}`
+      );
+
+      const list = unwrapList(data);
+      setDishes(list);
+
+      if (!list.length) {
+        setMessage(`No matching dishes found for "${clean}". Try another dish name.`);
+      }
+
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSearchLoading(false);
+    }
+  };
+
+  // ========================================
+  // ADD TO CART
+  // ========================================
+
+  const addToCart = async (dish, quantity = 1) => {
+    const id = dishId(dish);
+
+    if (!id) {
+      setError("This dish is missing its dish ID.");
+      return;
+    }
+
+    setBusyId(String(id));
+    setError("");
+    setMessage("");
+
+    try {
+      await request(
+        "/cart/items",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            dish_id: id,
+            quantity
+          })
+        },
+        token
+      );
+
+      await loadCart(token);
+
+      setPreview(null);
+      setOrderResult(null);
+      setTracking(null);
+
+      setMessage(`${dishName(dish)} added to your food basket successfully!`);
+
+      setTimeout(() => {
+        scrollToSection("basket");
+      }, 200);
+
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  // ========================================
+  // UPDATE QUANTITY
+  // ========================================
+
+  const updateQuantity = async (item, nextQuantity) => {
+    const id = cartItemId(item);
+
+    if (!id) return;
+
+    if (nextQuantity <= 0) {
+      await removeFromCart(item);
+      return;
+    }
+
+    setBusyId(String(id));
+    setError("");
+    setMessage("");
+
+    try {
+      await request(
+        `/cart/items/${encodeURIComponent(id)}`,
+        {
+          method: "PUT",
+          body: JSON.stringify({
+            quantity: nextQuantity
+          })
+        },
+        token
+      );
+
+      await loadCart(token);
+      setPreview(null);
+
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  // ========================================
+  // REMOVE ITEM
+  // ========================================
+
+  const removeFromCart = async item => {
+    const id = cartItemId(item);
+
+    if (!id) return;
+
+    setBusyId(String(id));
+    setError("");
+    setMessage("");
+
+    try {
+      await request(
+        `/cart/items/${encodeURIComponent(id)}`,
+        { method: "DELETE" },
+        token
+      );
+
+      await loadCart(token);
+      setPreview(null);
+
+      setMessage(`${cartItemName(item)} removed from your food basket.`);
+
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  // ========================================
+  // CLEAR BASKET
+  // ========================================
+
+  const clearBasket = async () => {
+    setError("");
+    setMessage("");
+
+    try {
+      await request(
+        "/cart",
+        { method: "DELETE" },
+        token
+      );
+
+      await loadCart(token);
+      setPreview(null);
+
+      setMessage("Your food basket is now empty.");
+
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  // ========================================
+  // ORDER PREVIEW
+  // ========================================
+
+  const createPreview = async () => {
+    if (!cart.length) {
+      setError("Your food basket is empty. Add a dish before checkout.");
+      return;
+    }
+
+    setError("");
+    setMessage("");
+
+    try {
+      const data = await request(
+        "/orders/preview",
+        {
+          method: "POST",
+          body: JSON.stringify({})
+        },
+        token
+      );
+
+      setPreview(data);
+      setOrderResult(null);
+      setTracking(null);
+      setChatOrderConfirmation(false);
+
+      setTimeout(() => scrollToSection("checkout"), 150);
+
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  // ========================================
+  // PLACE ORDER
+  // ========================================
+
+  const placeOrder = async (confirmOver2000 = false) => {
+    if (!preview?.confirmation_id) {
+      setError("Please generate an order preview first.");
+      return null;
+    }
+
+    setError("");
+    setMessage("");
+
+    try {
+      const data = await request(
+        "/orders",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            confirmation_id: preview.confirmation_id,
+            confirm_over_2000: confirmOver2000
+          })
+        },
+        token
+      );
+
+      const confirmedOrder = normalizeOrderResponse(data);
+
+      if (!confirmedOrder.order_id) {
+        throw new Error("Order response did not contain an Order ID.");
+      }
+
+      setOrderResult(confirmedOrder);
+      setTracking(confirmedOrder);
+      setOrderIdInput(confirmedOrder.order_id);
+
+      setPreview(null);
+      setChatOrderConfirmation(false);
+
+      await loadCart(token);
+
+      setMessage(`Your order has been placed successfully! Order ID: ${confirmedOrder.order_id}`);
+
+      setTimeout(() => scrollToSection("checkout"), 200);
+
+      return confirmedOrder;
+
+    } catch (err) {
+      setError(err.message);
+      return null;
+    }
+  };
+
+  // ========================================
+  // TRACK ORDER
+  // ========================================
+
+  const trackOrder = async (
+    id = orderIdInput || orderResult?.order_id
+  ) => {
+    const cleanId = String(id || "").trim().toUpperCase();
+
+    if (!cleanId) {
+      setError("Enter your Order ID to track your order.");
+      return null;
+    }
+
+    setError("");
+    setMessage("");
+
+    try {
+      const data = await request(
+        `/orders/${encodeURIComponent(cleanId)}`,
+        { method: "GET" },
+        token
+      );
+
+      const details = normalizeOrderResponse(data);
+
+      if (!details.order_id) {
+        details.order_id = cleanId;
+      }
+
+      setTracking(details);
+      setOrderIdInput(details.order_id);
+
+      setOrderResult(previous => {
+        if (previous?.order_id === cleanId) {
+          return {
+            ...previous,
+            ...details
+          };
+        }
+
+        return previous;
+      });
+
+      setMessage(
+        isCancelledStatus(details.status)
+          ? "This order has been cancelled."
+          : "Latest order details loaded successfully."
+      );
+
+      setTimeout(() => scrollToSection("checkout"), 150);
+
+      return details;
+
+    } catch (err) {
+      setError(err.message);
+      return null;
+    }
+  };
+
+  // ========================================
+  // CANCEL ORDER
+  // ========================================
+
+  const cancelOrder = async (id = orderIdInput) => {
+    const cleanId = String(id || "").trim().toUpperCase();
+
+    if (!/^TG-[A-Z0-9-]+$/.test(cleanId)) {
+      setError("Please enter a valid Order ID, for example TG-1234ABCD.");
+      return null;
+    }
+
+    setError("");
+    setMessage("");
+
+    try {
+      const data = await request(
+        `/orders/${encodeURIComponent(cleanId)}/cancel`,
+        { method: "POST" },
+        token
+      );
+
+      const details = normalizeOrderResponse(data);
+
+      if (!details.order_id) {
+        details.order_id = cleanId;
+      }
+
+      // Successful cancellation response means cancelled.
+      // Prefer the backend status when it is provided.
+      const cancelledOrder = {
+        ...details,
+        order_id: cleanId,
+        status: details.status === "Status unavailable"
+          ? "cancelled"
+          : details.status
+      };
+
+      setTracking(cancelledOrder);
+      setOrderIdInput(cleanId);
+
+      // Update the confirmation card if this is the currently shown order.
+      setOrderResult(previous => {
+        if (previous?.order_id === cleanId) {
+          return {
+            ...previous,
+            ...cancelledOrder,
+            status: cancelledOrder.status
+          };
+        }
+
+        return previous;
+      });
+
+      setMessage(
+        isCancelledStatus(cancelledOrder.status)
+          ? `Your order has been cancelled successfully! Order ID: ${cleanId}`
+          : (data?.message || "Cancellation request completed.")
+      );
+
+      setCancelMode(false);
+
+      return cancelledOrder;
+
+    } catch (err) {
+      setError(err.message);
+      return null;
+    }
+  };
+
+  // ========================================
+  // CHAT SEARCH AND COMMANDS
+  // ========================================
+
+  const startChatSearch = async text => {
+    const original = text.trim();
+
+    if (!original) return;
+
+    addChatMessage("user", original);
+
+    setChatInput("");
+    setChatBusy(true);
+    setChatChoices([]);
+    setChatPending(null);
+
+    setError("");
+    setMessage("");
+
+    const lower = original.toLowerCase();
+
+    // CANCEL COMMAND
+    if (
+      lower.includes("cancel") ||
+      lower.includes("cancellation")
+    ) {
+      setCancelMode(true);
+
+      addChatMessage(
+        "bot",
+        "Sure! Please enter the Order ID you want to cancel. Example: TG-1234ABCD"
+      );
+
+      setChatBusy(false);
+      return;
+    }
+
+    // TRACK COMMAND
+    if (
+      lower.includes("track") ||
+      lower.includes("where is my order") ||
+      lower.includes("order status")
+    ) {
+      const match = original.match(/TG-[A-Z0-9-]+/i);
+      const id = match?.[0] || orderResult?.order_id;
+
+      if (id) {
+        const details = await trackOrder(id);
+
+        if (details) {
+          addChatMessage(
+            "bot",
+            `Your order details:\nOrder ID: ${details.order_id}\nStatus: ${details.status}\nTotal: ${formatMoney(details.total)}`
+          );
+        } else {
+          addChatMessage(
+            "bot",
+            "I could not retrieve your order. Please check the Order ID."
+          );
+        }
+
+      } else {
+        setCancelMode(false);
+
+        addChatMessage(
+          "bot",
+          "Please enter your Order ID (TG-...) in the Order Support section to track your order."
+        );
+
+        setTimeout(() => scrollToSection("checkout"), 150);
+      }
+
+      setChatBusy(false);
+      return;
+    }
+
+    // QUANTITY
+    const quantityMatch = lower.match(/\b(\d+)\b/);
+
+    const quantity = Math.min(
+      50,
+      Math.max(1, Number(quantityMatch?.[1] || 1))
+    );
+
+    // CLEAN SEARCH TERM
+    const searchTerm = original
+      .replace(/\b\d+\b/g, " ")
+      .replace(
+        /\b(please|pls|i want|i need|i would like|order|buy|add|show me|show|some|one|a|an|the|to|me|for|of|my|dishes|dish|food|options|option|menu|items|item)\b/gi,
+        " "
+      )
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (!searchTerm) {
+      addChatMessage(
+        "bot",
+        "Please tell me the name of the dish you want to order."
+      );
+
+      setChatBusy(false);
+      return;
+    }
+
+    try {
+      const params = new URLSearchParams({
+        query: searchTerm,
+        veg_type: "any"
+      });
+
+      const data = await request(
+        `/dishes/search?${params.toString()}`
+      );
+
+      const list = unwrapList(data);
+
+      if (!list.length) {
+        addChatMessage(
+          "bot",
+          `Sorry! I couldn't find "${searchTerm}" in the available menu. Please try another dish name.`
+        );
+
+      } else {
+        setChatPending({
+          quantity,
+          searchTerm,
+          allDishes: list
+        });
+
+        setChatChoices(list.slice(0, CHAT_PAGE_SIZE));
+
+        addChatMessage(
+          "bot",
+          `I found ${list.length} matching dishes for ${quantity} ${searchTerm}. Please select the dish you want.`
         );
       }
 
-      const response = await fetch(
-        `${API}/dishes/search?${params.toString()}`
-      );
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.detail || "Search failed");
-      }
-
-      setResults((data.dishes || []).slice(0, 12));
-
-      if (!data.dishes?.length) {
-        setError("No dishes found. Try another search.");
-      }
     } catch (err) {
-      setError(err.message);
+      addChatMessage("bot", err.message);
+
     } finally {
-      setLoading(false);
+      setChatBusy(false);
     }
   };
 
-  // ==========================================
-  // 4. FETCH CART
-  // ==========================================
+  // ========================================
+  // SHOW MORE CHAT OPTIONS
+  // ========================================
 
-  const fetchCart = async () => {
-    if (!accessToken) return;
+  const showMoreChatChoices = () => {
+    if (!chatPending?.allDishes) return;
 
-    try {
-      const response = await fetch(`${API}/cart`, {
-        headers: authHeaders(),
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.detail || "Unable to load cart");
-      }
-
-      setCart(data.items || []);
-      setCartMessage("");
-    } catch (err) {
-      setCartMessage(err.message);
-    }
-  };
-
-  // ==========================================
-  // 5. ADD TO CART
-  // ==========================================
-
-  const addToCart = async (dish) => {
-    if (!accessToken) return;
-
-    setUpdatingDish(dish.id);
-    setError("");
-    setCartMessage("");
-
-    try {
-      const response = await fetch(`${API}/cart/items`, {
-        method: "POST",
-        headers: {
-          ...authHeaders(),
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          dish_id: dish.id,
-          quantity: 1,
-        }),
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.detail || "Unable to add dish");
-      }
-
-      setCart(data.cart.items || []);
-      setCartMessage(`${dish.name} added to cart! 🛒`);
-      setOrderPreview(null);
-    } catch (err) {
-      setCartMessage(err.message);
-    } finally {
-      setUpdatingDish("");
-    }
-  };
-
-  // ==========================================
-  // 6. UPDATE QUANTITY
-  // ==========================================
-
-  const updateQuantity = async (dishId, newQuantity) => {
-    if (!accessToken || updatingDish) return;
-
-    if (newQuantity < 0 || newQuantity > 50) return;
-
-    setUpdatingDish(dishId);
-    setCartMessage("");
-    setOrderPreview(null);
-
-    try {
-      const response = await fetch(
-        `${API}/cart/items/${encodeURIComponent(dishId)}`,
-        {
-          method: "PUT",
-          headers: {
-            ...authHeaders(),
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            quantity: newQuantity,
-          }),
-        }
-      );
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.detail || "Quantity update failed");
-      }
-
-      setCart(data.cart.items || []);
-      setCartMessage(
-        newQuantity === 0
-          ? "Item removed from cart."
-          : "Cart quantity updated successfully."
-      );
-    } catch (err) {
-      setCartMessage(err.message);
-    } finally {
-      setUpdatingDish("");
-    }
-  };
-
-  // ==========================================
-  // 7. REMOVE ITEM
-  // ==========================================
-
-  const removeItem = async (dishId) => {
-    if (!accessToken || updatingDish) return;
-
-    setUpdatingDish(dishId);
-    setCartMessage("");
-    setOrderPreview(null);
-
-    try {
-      const response = await fetch(
-        `${API}/cart/items/${encodeURIComponent(dishId)}`,
-        {
-          method: "DELETE",
-          headers: authHeaders(),
-        }
-      );
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.detail || "Unable to remove item");
-      }
-
-      setCart(data.cart.items || []);
-      setCartMessage("Item removed successfully.");
-    } catch (err) {
-      setCartMessage(err.message);
-    } finally {
-      setUpdatingDish("");
-    }
-  };
-
-  // ==========================================
-  // 8. CART TOTAL
-  // ==========================================
-
-  const cartTotal = cart.reduce(
-    (total, item) =>
-      total + Number(item.line_total ?? (
-        Number(item.price) * Number(item.quantity)
-      )),
-    0
-  );
-
-  const cartItemCount = cart.reduce(
-    (total, item) => total + Number(item.quantity),
-    0
-  );
-
-  // ==========================================
-  // 9. PREVIEW ORDER
-  // ==========================================
-
-  const previewOrder = async () => {
-    if (!accessToken || cart.length === 0) {
-      setError("Please add a dish to your cart first.");
-      return;
-    }
-
-    setPreviewLoading(true);
-    setError("");
-    setOrderPreview(null);
-
-    try {
-      const response = await fetch(`${API}/orders/preview`, {
-        method: "POST",
-        headers: {
-          ...authHeaders(),
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({}),
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.detail || "Order preview failed");
-      }
-
-      setOrderPreview(data);
-      setConfirmHighValue(false);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setPreviewLoading(false);
-    }
-  };
-
-  // ==========================================
-  // 10. PLACE ORDER
-  // ==========================================
-
-  const placeOrder = async () => {
-    if (!orderPreview?.confirmation_id) {
-      setError("Please preview your order first.");
-      return;
-    }
-
-    if (orderPreview.total > 2000 && !confirmHighValue) {
-      setError("Please confirm the order amount above ₹2,000.");
-      return;
-    }
-
-    setPlacingOrder(true);
-    setError("");
-
-    try {
-      const response = await fetch(`${API}/orders`, {
-        method: "POST",
-        headers: {
-          ...authHeaders(),
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          confirmation_id: orderPreview.confirmation_id,
-          confirm_over_2000: confirmHighValue,
-        }),
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.detail || "Unable to place order");
-      }
-
-      setOrderResult(data.order);
-      setOrderPreview(null);
-      setTrackedOrder(null);
-      setConfirmHighValue(false);
-      setCart([]);
-      setCartMessage("Order placed successfully! 🎉");
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setPlacingOrder(false);
-    }
-  };
-
-  // ==========================================
-  // 11. TRACK ORDER
-  // ==========================================
-
-  const trackOrder = async () => {
-    if (!orderResult?.order_id) return;
-
-    setTrackingOrder(true);
-    setError("");
-    setTrackedOrder(null);
-
-    try {
-      const response = await fetch(
-        `${API}/orders/${orderResult.order_id}`,
-        {
-          headers: authHeaders(),
-        }
-      );
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.detail || "Order tracking failed");
-      }
-
-      setTrackedOrder(data.order);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setTrackingOrder(false);
-    }
-  };
-
-  // ==========================================
-  // 12. CANCEL ORDER
-  // ==========================================
-
-  const cancelOrder = async () => {
-    if (!orderResult?.order_id) return;
-
-    const confirmed = window.confirm(
-      "Are you sure you want to cancel this order?"
+    setChatChoices(
+      chatPending.allDishes.slice(0, chatChoices.length + CHAT_PAGE_SIZE)
     );
+  };
 
-    if (!confirmed) return;
+  // ========================================
+  // SELECT CHAT DISH
+  // ========================================
 
-    setCancellingOrder(true);
+  const chooseChatDish = async dish => {
+    const quantity = chatPending?.quantity || 1;
+    const id = dishId(dish);
+
+    if (!id) {
+      addChatMessage("bot", "This dish does not have a valid dish ID.");
+      return;
+    }
+
+    if (!token) {
+      addChatMessage("bot", "Please wait while I connect to the server.");
+      return;
+    }
+
+    setChatBusy(true);
+    setChatChoices([]);
     setError("");
 
     try {
-      const response = await fetch(
-        `${API}/orders/${orderResult.order_id}/cancel`,
+      const currentCartData = await request(
+        "/cart",
+        { method: "GET" },
+        token
+      );
+
+      const currentCart = normalizeCart(currentCartData);
+
+      if (currentCart.length > 0) {
+        addChatMessage(
+          "bot",
+          "Your food basket already contains items. Please complete or clear your existing basket before placing a separate chat order."
+        );
+
+        setTimeout(() => scrollToSection("basket"), 150);
+        return;
+      }
+
+      // ADD SELECTED DISH
+      await request(
+        "/cart/items",
         {
           method: "POST",
-          headers: authHeaders(),
-        }
+          body: JSON.stringify({
+            dish_id: id,
+            quantity
+          })
+        },
+        token
       );
 
-      const data = await response.json();
+      await loadCart(token);
 
-      if (!response.ok) {
-        throw new Error(data.detail || "Cancellation failed");
+      addChatMessage(
+        "bot",
+        `${quantity} × ${dishName(dish)} selected. Preparing your order preview...`
+      );
+
+      // CREATE PREVIEW
+      const previewData = await request(
+        "/orders/preview",
+        {
+          method: "POST",
+          body: JSON.stringify({})
+        },
+        token
+      );
+
+      setPreview(previewData);
+
+      const amount = Number(
+        previewData?.total ??
+        previewData?.subtotal ??
+        0
+      );
+
+      if (amount > 2000) {
+        setChatOrderConfirmation(true);
+
+        addChatMessage(
+          "bot",
+          `Your selected order total is ${formatMoney(amount)}. Please confirm before I place this order.`
+        );
+
+        setTimeout(() => scrollToSection("chat"), 150);
+        return;
       }
 
-      setOrderResult((previous) => ({
-        ...previous,
-        status: data.status,
-      }));
+      // AUTOMATIC ORDER PLACEMENT
+      const placed = await request(
+        "/orders",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            confirmation_id: previewData.confirmation_id,
+            confirm_over_2000: false
+          })
+        },
+        token
+      );
 
-      setTrackedOrder(null);
-      setCartMessage("Order cancelled successfully. ❌");
+      const confirmedOrder = normalizeOrderResponse(placed);
+
+      if (!confirmedOrder.order_id) {
+        throw new Error("The order response did not contain an Order ID.");
+      }
+
+      setOrderResult(confirmedOrder);
+      setTracking(confirmedOrder);
+      setOrderIdInput(confirmedOrder.order_id);
+
+      setPreview(null);
+      setChatOrderConfirmation(false);
+
+      await loadCart(token);
+
+      addChatMessage(
+        "bot",
+        `🎉 Your order is confirmed!\n\nDish: ${dishName(dish)}\nQuantity: ${quantity}\nTotal: ${formatMoney(confirmedOrder.total || amount)}\nOrder ID: ${confirmedOrder.order_id}\nStatus: ${confirmedOrder.status}`
+      );
+
+      setTimeout(() => scrollToSection("checkout"), 200);
+
     } catch (err) {
       setError(err.message);
+
+      addChatMessage(
+        "bot",
+        `I couldn't complete your order: ${err.message}`
+      );
+
     } finally {
-      setCancellingOrder(false);
+      setChatBusy(false);
     }
   };
 
-  // ==========================================
-  // 13. FRONTEND UI
-  // ==========================================
+  // ========================================
+  // CONFIRM CHAT ORDER ABOVE ₹2000
+  // ========================================
+
+  const confirmChatOrder = async () => {
+    setChatBusy(true);
+
+    const placed = await placeOrder(true);
+
+    if (placed) {
+      addChatMessage(
+        "bot",
+        `🎉 Your order is confirmed!\nOrder ID: ${placed.order_id}\nStatus: ${placed.status}`
+      );
+    } else {
+      addChatMessage(
+        "bot",
+        "I couldn't place your order. Please check the error message and try again."
+      );
+    }
+
+    setChatBusy(false);
+  };
+
+  // ========================================
+  // CHAT SUBMIT
+  // ========================================
+
+  const submitChat = () => {
+    if (!chatInput.trim() || chatBusy) return;
+
+    if (cancelMode) {
+      const id = chatInput.trim();
+
+      addChatMessage("user", id);
+      setChatInput("");
+      setChatBusy(true);
+
+      (async () => {
+        const result = await cancelOrder(id);
+
+        if (result) {
+          addChatMessage(
+            "bot",
+            `❌ Your order cancellation request completed!\nOrder ID: ${result.order_id}\nStatus: ${result.status}`
+          );
+        } else {
+          addChatMessage(
+            "bot",
+            "I couldn't cancel this order. Please check the error message and Order ID."
+          );
+        }
+
+        setChatBusy(false);
+      })();
+
+      return;
+    }
+
+    startChatSearch(chatInput);
+  };
+
+  // ========================================
+  // PREVIEW DATA
+  // ========================================
+
+  const previewItems = preview?.items || preview?.order_items || [];
+
+  const previewTotal = Number(
+    preview?.total ??
+    preview?.subtotal ??
+    preview?.grand_total ??
+    preview?.total_amount ??
+    total
+  );
+
+  // ========================================
+  // RENDER
+  // ========================================
 
   return (
     <div className="app">
 
       {/* NAVBAR */}
+
       <nav className="navbar">
-        <h2>🍽️ Twiggy Genie</h2>
-        <span>AI Food Ordering Assistant</span>
-      </nav>
+        <a className="brand" href="#home">
+          <span className="brand-icon"></span>
+          Twiggy Genie
+        </a>
 
-      {/* HERO */}
-      <main className="hero">
+        <span className="nav-caption">
+          AI Food Ordering Assistant
+        </span>
 
-        <div className="hero-content">
-
-          <span className="tag">
-            YOUR AI FOOD COMPANION
-          </span>
-
-          <h1>
-            Craving something
-            <br />
-            <span>delicious?</span>
-          </h1>
-
-          <p>
-            Tell Twiggy Genie what you want.
-            Discover food and order through AI.
-          </p>
-
-          <div className="search-box">
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") searchFood();
-              }}
-              placeholder="Try: dosa, pizza, burger..."
-            />
-          </div>
-
-          <div className="preferences">
-
-            <label>
-              Food preference
-              <select
-                value={diet}
-                onChange={(e) => setDiet(e.target.value)}
-              >
-                <option value="veg">Vegetarian</option>
-                <option value="nonveg">Non-Vegetarian</option>
-                <option value="">Any</option>
-              </select>
-            </label>
-
-          </div>
+        <div className="nav-actions">
+          <a className="nav-chat" href="#chat">
+            Chat with Genie
+          </a>
 
           <button
-            className="search-button"
-            onClick={searchFood}
-            disabled={loading}
+            className="nav-cart"
+            onClick={() => scrollToSection("basket")}
           >
-            {loading ? "Searching..." : "Find My Food →"}
+            Your Food Basket 🍱 ({basketCount})
           </button>
-
         </div>
+      </nav>
 
-        <div className="food-art">
-          <div className="food-circle">🍕</div>
-          <div className="food-small">🍔</div>
-          <div className="food-small second">🥗</div>
-          <h3>Good food. Smart choices.</h3>
-          <p>Powered by Twiggy Genie AI</p>
-        </div>
+      <main>
 
-      </main>
+        {/* HERO */}
 
-      {/* MESSAGES */}
-      {tokenLoading && (
-        <p>Preparing your account...</p>
-      )}
+        <section className="hero" id="home">
 
-      {error && (
-        <p className="error-message">{error}</p>
-      )}
+          <div className="hero-content">
 
-      {cartMessage && (
-        <p className="cart-message">{cartMessage}</p>
-      )}
+            <span className="tag">
+              YOUR AI FOOD COMPANION
+            </span>
 
-      {/* SHOPPING CART */}
-      <section className="results-section">
+            <h1>
+              Craving something <span>delicious?</span>
+            </h1>
 
-        <h2>Your Shopping Cart 🛒</h2>
+            <p>
+              Discover dishes from the Twiggy Genie menu and order your
+              favourites with a simple search or a conversation.
+            </p>
 
-        <button
-          className="search-button"
-          onClick={fetchCart}
-          disabled={!accessToken}
-        >
-          View Cart 🛒
-        </button>
+            <form
+              className="search-box"
+              onSubmit={event => {
+                event.preventDefault();
+                searchDishes();
+              }}
+            >
+              <span className="search-icon">⌕</span>
 
-        {cart.length === 0 ? (
-          <p>Your cart is empty.</p>
-        ) : (
-          <>
-            <div className="results-grid">
+              <input
+                value={query}
+                onChange={event => setQuery(event.target.value)}
+                placeholder="Search dosa, paneer, biryani..."
+                aria-label="Search dishes"
+              />
 
-              {cart.map((item) => (
-                <div
-                  className="dish-card"
-                  key={item.dish_id}
+              <button
+                className="primary-button"
+                type="submit"
+                disabled={searchLoading || authLoading}
+              >
+                {searchLoading ? "Searching..." : "Search"}
+              </button>
+            </form>
+
+            <div className="preferences">
+              <label htmlFor="diet">Food preference</label>
+
+              <select
+                id="diet"
+                value={diet}
+                onChange={event => setDiet(event.target.value)}
+              >
+                <option value="any">All food</option>
+                <option value="veg">Vegetarian</option>
+                <option value="nonveg">Non-vegetarian</option>
+              </select>
+            </div>
+
+            <p className="small-status">
+              {authLoading
+                ? "Connecting to Twiggy Genie..."
+                : "Search the menu and add dishes to your food basket."}
+            </p>
+
+          </div>
+
+          <div className="food-art">
+            <div className="food-glow" />
+            <div className="food-circle">🥘</div>
+            <span className="food-float food-float-one">🍕</span>
+            <span className="food-float food-float-two">🥗</span>
+
+            <h3>Good food. Smart choices.</h3>
+            <p>Discover • Choose • Enjoy</p>
+          </div>
+
+        </section>
+
+        {/* GLOBAL MESSAGES */}
+
+        {error && (
+          <div className="error-message" role="alert">
+            {error}
+            <button
+              className="message-close"
+              onClick={() => setError("")}
+              aria-label="Close error"
+            >
+              ×
+            </button>
+          </div>
+        )}
+
+        {message && (
+          <div className="cart-message" role="status">
+            {message}
+            <button
+              className="message-close"
+              onClick={() => setMessage("")}
+              aria-label="Close message"
+            >
+              ×
+            </button>
+          </div>
+        )}
+
+        {/* SEARCH RESULTS */}
+
+        <section className="results-section" id="results">
+
+          <div className="section-heading">
+            <div>
+              <span className="eyebrow">FRESH FROM THE MENU</span>
+
+              <h2>
+                {searched ? "Your search results" : "Find your favourite food"}
+              </h2>
+
+              <p>
+                {searched
+                  ? `${dishes.length} matching dish(es) found`
+                  : "Search for a dish to explore available options."}
+              </p>
+            </div>
+
+            {searched && (
+              <button
+                className="outline-button"
+                onClick={() => {
+                  setDishes([]);
+                  setSearched(false);
+                  setQuery("");
+                  setMessage("");
+                  setError("");
+                }}
+              >
+                Clear results
+              </button>
+            )}
+          </div>
+
+          {searchLoading ? (
+            <div className="empty-cart">
+              <span>🍳</span>
+              <h3>Finding delicious options...</h3>
+            </div>
+          ) : searched && dishes.length > 0 ? (
+            <>
+              <div className="results-grid">
+                {dishes.slice(0, visibleCount).map((dish, index) => {
+                  const id = dishId(dish);
+
+                  return (
+                    <article className="dish-card" key={id || index}>
+                      <div className="dish-emoji">
+                        {getDishEmoji(dishName(dish))}
+                      </div>
+
+                      <div className="dish-card-info">
+                        <span className="dish-category">
+                          {String(
+                            dish.veg_type || dish.category || "MENU ITEM"
+                          ).toUpperCase()}
+                        </span>
+
+                        <h3>{dishName(dish)}</h3>
+                        <h4>{formatMoney(dishPrice(dish))}</h4>
+
+                        <p>
+                          {dish.restaurant_name ||
+                            dish.restaurant ||
+                            "Twiggy Genie Restaurant"}
+                        </p>
+
+                        {dish.city && <p>📍 {dish.city}</p>}
+                        {dish.cuisine && <p>{dish.cuisine}</p>}
+                        {dish.rating != null && <p>⭐ {dish.rating}</p>}
+
+                        {dish.restaurant_is_open != null && (
+                          <p className={dish.restaurant_is_open ? "open" : "closed"}>
+                            {dish.restaurant_is_open
+                              ? "● Open"
+                              : "● Currently closed"}
+                          </p>
+                        )}
+                      </div>
+
+                      <button
+                        className="card-button"
+                        disabled={
+                          busyId === String(id) ||
+                          authLoading ||
+                          !dish.restaurant_is_open
+                        }
+                        onClick={() => addToCart(dish)}
+                      >
+                        {busyId === String(id)
+                          ? "Adding..."
+                          : !dish.restaurant_is_open
+                            ? "Restaurant Closed"
+                            : "Add to Basket"}
+                      </button>
+                    </article>
+                  );
+                })}
+              </div>
+
+              {visibleCount < dishes.length && (
+                <button
+                  className="load-more-button"
+                  onClick={() => setVisibleCount(count => count + PAGE_SIZE)}
                 >
+                  Load More Dishes
+                </button>
+              )}
+            </>
+          ) : searched ? (
+            <div className="empty-cart">
+              <span>🔎</span>
+              <h3>No dishes found</h3>
+              <p>Try another dish name or change your food preference.</p>
+            </div>
+          ) : (
+            <div className="empty-cart">
+              <span>🍽️</span>
+              <h3>Your next favourite dish is waiting</h3>
+              <p>Use the search above to explore the available menu.</p>
+            </div>
+          )}
 
-                  <div className="dish-emoji">
-                    {getDishEmoji(item.name)}
-                  </div>
+        </section>
 
-                  <h3>{item.name}</h3>
+        {/* CHAT SECTION */}
 
-                  <p>Price: ₹{item.price}</p>
+        <section className="chat-section" id="chat">
 
-                  <div className="quantity-control">
+          <div className="chat-heading">
+            <span className="eyebrow">ORDER THROUGH A CONVERSATION</span>
+            <h2>Meet Twiggy Genie </h2>
+            <p>
+              Say what you're craving. Choose from real menu results
+              and let Genie help with your order.
+            </p>
+          </div>
 
-                    <button
-                      type="button"
-                      className="quantity-button"
-                      onClick={() =>
-                        updateQuantity(
-                          item.dish_id,
-                          item.quantity - 1
-                        )
-                      }
-                      disabled={
-                        updatingDish !== "" ||
-                        item.quantity <= 1
-                      }
-                    >
-                      −
-                    </button>
+          <div className="chat-window">
 
-                    <strong>{item.quantity}</strong>
+            <div className="chat-topbar">
+              <div className="chat-avatar"></div>
 
-                    <button
-                      type="button"
-                      className="quantity-button"
-                      onClick={() =>
-                        updateQuantity(
-                          item.dish_id,
-                          item.quantity + 1
-                        )
-                      }
-                      disabled={
-                        updatingDish !== "" ||
-                        item.quantity >= 50
-                      }
-                    >
-                      +
-                    </button>
+              <div>
+                <strong>Twiggy Genie</strong>
+                <small>Your food ordering assistant</small>
+              </div>
 
-                  </div>
+              <span className="chat-online">● Online</span>
+            </div>
 
-                  <p>
-                    Subtotal: ₹{item.line_total}
-                  </p>
+            <div className="chat-messages">
 
-                  <button
-                    className="search-button"
-                    onClick={() => removeItem(item.dish_id)}
-                    disabled={updatingDish !== ""}
-                  >
-                    {updatingDish === item.dish_id
-                      ? "Updating..."
-                      : "Remove Item"}
-                  </button>
-
+              {chatMessages.map(item => (
+                <div
+                  key={item.id}
+                  className={`chat-message ${
+                    item.role === "user" ? "user-message" : "bot-message"
+                  }`}
+                >
+                  {item.text}
                 </div>
               ))}
 
+              {/* CHAT DISH OPTIONS */}
+
+              {chatChoices.length > 0 && (
+                <div className="chat-choice-list">
+
+                  {chatChoices.map((dish, index) => {
+                    const id = dishId(dish);
+
+                    return (
+                      <button
+                        className="chat-choice"
+                        key={id || index}
+                        disabled={chatBusy || !dish.restaurant_is_open}
+                        onClick={() => chooseChatDish(dish)}
+                      >
+                        <span className="chat-choice-emoji">
+                          {getDishEmoji(dishName(dish))}
+                        </span>
+
+                        <span className="chat-choice-info">
+                          <strong>{dishName(dish)}</strong>
+
+                          <small>
+                            {formatMoney(dishPrice(dish))}
+                            {" · "}
+                            {dish.restaurant_name || dish.restaurant || "Available menu"}
+                            {dish.city ? ` · ${dish.city}` : ""}
+                          </small>
+                        </span>
+
+                        <span className="chat-choice-arrow">
+                          {dish.restaurant_is_open === false
+                            ? "CLOSED"
+                            : "SELECT ›"}
+                        </span>
+                      </button>
+                    );
+                  })}
+
+                  {chatPending?.allDishes?.length > chatChoices.length && (
+                    <button
+                      className="load-more-button"
+                      onClick={showMoreChatChoices}
+                      disabled={chatBusy}
+                    >
+                      Show More Options
+                    </button>
+                  )}
+
+                </div>
+              )}
+
+              {/* HIGH VALUE ORDER CONFIRMATION */}
+
+              {chatOrderConfirmation && (
+                <div className="chat-confirm-panel">
+                  <strong>Confirm your order</strong>
+
+                  <p>
+                    Order total: {formatMoney(previewTotal)}.
+                    This order is above ₹2,000.
+                  </p>
+
+                  <button
+                    className="primary-button"
+                    disabled={chatBusy}
+                    onClick={confirmChatOrder}
+                  >
+                    Confirm & Place Order
+                  </button>
+
+                  <button
+                    className="outline-button"
+                    disabled={chatBusy}
+                    onClick={() => {
+                      setChatOrderConfirmation(false);
+                      setPreview(null);
+                      addChatMessage(
+                        "bot",
+                        "Order confirmation cancelled. Your basket has not been ordered."
+                      );
+                    }}
+                  >
+                    Not now
+                  </button>
+                </div>
+              )}
+
+              {chatBusy && (
+                <div className="chat-message bot-message">
+                  Genie is working on that...
+                </div>
+              )}
+
+              <div ref={chatEndRef} />
+
             </div>
 
-            <div className="dish-card cart-summary">
-
-              <h2>Cart Summary</h2>
-
-              <p>Total Items: {cartItemCount}</p>
-
-              <h2>Total Amount: ₹{cartTotal}</h2>
+            <form
+              className="chat-input-area"
+              onSubmit={event => {
+                event.preventDefault();
+                submitChat();
+              }}
+            >
+              <input
+                value={chatInput}
+                onChange={event => setChatInput(event.target.value)}
+                placeholder={
+                  cancelMode
+                    ? "Enter your Order ID (TG-...)"
+                    : "Try '2 dosa' or 'cancel my order'..."
+                }
+                aria-label="Chat with Twiggy Genie"
+              />
 
               <button
-                className="search-button"
-                onClick={previewOrder}
-                disabled={previewLoading || !accessToken}
+                className="primary-button chat-send"
+                type="submit"
+                disabled={chatBusy || !chatInput.trim()}
               >
-                {previewLoading
-                  ? "Preparing Preview..."
-                  : "Preview Order"}
+                Send
               </button>
+            </form>
 
+            <p className="chat-hint">
+              Examples: "2 dosa" · "show paneer" ·
+              "track my order" · "cancel my order"
+            </p>
+
+          </div>
+
+        </section>
+
+        {/* FOOD BASKET */}
+
+        <section className="results-section cart-section" id="basket">
+
+          <div className="section-heading">
+            <div>
+              <span className="eyebrow">YOUR SELECTED FAVOURITES</span>
+              <h2>Your Food Basket 🍱</h2>
+              <p>
+                Review your dishes and update quantities before checkout.
+              </p>
             </div>
-          </>
-        )}
 
-      </section>
-
-      {/* ORDER PREVIEW */}
-      {orderPreview && (
-        <section className="results-section">
-
-          <h2>Order Preview 📋</h2>
-
-          <div className="dish-card">
-
-            <h3>{orderPreview.restaurant}</h3>
-
-            {orderPreview.items?.map((item, index) => (
-              <div key={index}>
-                <p>
-                  {item.name} × {item.quantity}
-                </p>
-                <p>₹{item.line_total}</p>
-              </div>
-            ))}
-
-            <h2>Total: ₹{orderPreview.total}</h2>
-
-            {orderPreview.total > 2000 && (
-              <label>
-                <input
-                  type="checkbox"
-                  checked={confirmHighValue}
-                  onChange={(e) =>
-                    setConfirmHighValue(e.target.checked)
-                  }
-                />
-                I confirm this order above ₹2,000.
-              </label>
-            )}
-
-            <button
-              className="search-button"
-              onClick={placeOrder}
-              disabled={
-                placingOrder ||
-                (orderPreview.total > 2000 && !confirmHighValue)
-              }
-            >
-              {placingOrder
-                ? "Placing Order..."
-                : "Confirm & Place Order"}
-            </button>
-
-          </div>
-
-        </section>
-      )}
-
-      {/* ORDER CONFIRMATION */}
-      {orderResult && (
-        <section className="results-section">
-
-          <h2>
-            {orderResult.status === "cancelled"
-              ? "❌ Order Cancelled!"
-              : "🎉 Order Confirmed!"}
-          </h2>
-
-          <div className="dish-card">
-
-            <h3>
-              {orderResult.status === "cancelled"
-                ? "Your order has been cancelled."
-                : "Your order was placed successfully!"}
-            </h3>
-
-            <p>
-              Order ID: <strong>{orderResult.order_id}</strong>
-            </p>
-
-            <h2>Total: ₹{orderResult.total}</h2>
-
-            <p>
-              Status: <strong>{orderResult.status}</strong>
-            </p>
-
-            {orderResult.status === "confirmed" && (
-              <>
-                <button
-                  className="search-button"
-                  onClick={trackOrder}
-                  disabled={trackingOrder}
-                >
-                  {trackingOrder
-                    ? "Loading..."
-                    : "Track My Order 📦"}
-                </button>
-
-                <button
-                  className="search-button"
-                  onClick={cancelOrder}
-                  disabled={cancellingOrder}
-                >
-                  {cancellingOrder
-                    ? "Cancelling..."
-                    : "Cancel Order"}
-                </button>
-              </>
-            )}
-
-            {trackedOrder && (
-              <div>
-                <h3>Order Tracking Details</h3>
-                <p>Order ID: {trackedOrder.order_id}</p>
-                <p>Status: {trackedOrder.status}</p>
-                <p>Total: ₹{trackedOrder.total}</p>
-              </div>
-            )}
-
-          </div>
-
-        </section>
-      )}
-
-      {/* SEARCH RESULTS */}
-      {results.length > 0 && (
-        <section className="results-section">
-
-          <h2>Delicious dishes for you 🍴</h2>
-
-          <div className="results-grid">
-
-            {results.map((dish) => (
-              <div
-                className="dish-card"
-                key={dish.id}
+            {cart.length > 0 && (
+              <button
+                className="outline-button"
+                onClick={clearBasket}
+                disabled={cartLoading}
               >
+                Clear Basket
+              </button>
+            )}
+          </div>
 
-                <div className="dish-emoji">
-                  {getDishEmoji(dish.name)}
+          {cartLoading ? (
+            <div className="empty-cart">
+              <h3>Loading your food basket...</h3>
+            </div>
+          ) : cart.length > 0 ? (
+            <>
+              <div className="results-grid">
+                {cart.map((item, index) => {
+                  const id = cartItemId(item);
+                  const quantity = cartItemQuantity(item);
+
+                  return (
+                    <article className="dish-card" key={id || index}>
+                      <div className="dish-emoji">
+                        {getDishEmoji(cartItemName(item))}
+                      </div>
+
+                      <div className="dish-card-info">
+                        <h3>{cartItemName(item)}</h3>
+                        <h4>{formatMoney(cartItemPrice(item))}</h4>
+
+                        <p className="subtotal">
+                          Subtotal:{" "}
+                          {formatMoney(cartItemPrice(item) * quantity)}
+                        </p>
+                      </div>
+
+                      <div className="quantity-control">
+                        <button
+                          aria-label="Decrease quantity"
+                          disabled={busyId === String(id)}
+                          onClick={() => updateQuantity(item, quantity - 1)}
+                        >
+                          −
+                        </button>
+
+                        <strong>{quantity}</strong>
+
+                        <button
+                          aria-label="Increase quantity"
+                          disabled={busyId === String(id) || quantity >= 50}
+                          onClick={() => updateQuantity(item, quantity + 1)}
+                        >
+                          +
+                        </button>
+                      </div>
+
+                      <button
+                        className="remove-button"
+                        disabled={busyId === String(id)}
+                        onClick={() => removeFromCart(item)}
+                      >
+                        Remove Item
+                      </button>
+                    </article>
+                  );
+                })}
+              </div>
+
+              <div className="cart-summary">
+                <div>
+                  <h3>Ready to place your order?</h3>
+                  <p>
+                    Review your basket total and generate a secure order preview.
+                  </p>
                 </div>
 
-                <h3>{dish.name}</h3>
+                <div className="summary-total">
+                  <span>Basket total</span>
+                  <strong>{formatMoney(total)}</strong>
 
-                <p>₹{dish.price}</p>
-                <p>{dish.veg_type}</p>
-                <p>⭐ {dish.rating}</p>
+                  <button
+                    className="primary-button"
+                    onClick={createPreview}
+                    disabled={authLoading || cartLoading}
+                  >
+                    Proceed to Checkout
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="empty-cart">
+              <span>🧺</span>
+              <h3>Your food basket is empty</h3>
+              <p>
+                Search for dishes or order through Twiggy Genie chat.
+              </p>
 
-                <button
-                  className="search-button"
-                  onClick={() => addToCart(dish)}
-                  disabled={
-                    tokenLoading ||
-                    !accessToken ||
-                    updatingDish !== ""
-                  }
+              <a className="primary-button inline-button" href="#home">
+                Explore Menu
+              </a>
+            </div>
+          )}
+
+        </section>
+
+        {/* CHECKOUT AND ORDER SUPPORT */}
+
+        <section className="results-section" id="checkout">
+
+          {/* ORDER PREVIEW */}
+
+          {preview && (
+            <div className="order-panel">
+              <span className="eyebrow">FINAL REVIEW</span>
+              <h2>Order Preview</h2>
+              <p>Please review your order before confirming.</p>
+
+              {preview.restaurant && (
+                <p>
+                  <strong>Restaurant:</strong> {preview.restaurant}
+                </p>
+              )}
+
+              {previewItems.map((item, index) => (
+                <div
+                  className="preview-row"
+                  key={item.dish_id || index}
                 >
-                  {updatingDish === dish.id
-                    ? "Adding..."
-                    : "Add to Cart 🛒"}
+                  <span>
+                    {item.name || item.dish_name}
+                    {" × "}
+                    {item.quantity || 1}
+                  </span>
+
+                  <strong>
+                    {formatMoney(
+                      Number(item.price || 0) *
+                      Number(item.quantity || 1)
+                    )}
+                  </strong>
+                </div>
+              ))}
+
+              <div className="preview-total">
+                <span>Total</span>
+                <strong>{formatMoney(previewTotal)}</strong>
+              </div>
+
+              {previewTotal > 2000 && (
+                <p className="warning-text">
+                  Your order exceeds ₹2,000. Additional confirmation is required.
+                </p>
+              )}
+
+              <div className="order-actions">
+                <button
+                  className="primary-button"
+                  onClick={() => placeOrder(previewTotal > 2000)}
+                >
+                  {previewTotal > 2000
+                    ? "Confirm & Place Order"
+                    : "Place Order"}
                 </button>
 
+                <button
+                  className="outline-button"
+                  onClick={() => {
+                    setPreview(null);
+                    setChatOrderConfirmation(false);
+                    scrollToSection("basket");
+                  }}
+                >
+                  Back to Basket
+                </button>
               </div>
-            ))}
+            </div>
+          )}
 
+          {/* ORDER STATUS - PLACED OR CANCELLED */}
+
+          {orderResult && (
+            <div
+              className={`order-panel ${
+                isCancelledStatus(orderResult.status)
+                  ? "order-cancelled"
+                  : "order-success"
+              }`}
+            >
+              <span className="success-icon">
+                {isCancelledStatus(orderResult.status) ? "❌" : "🎉"}
+              </span>
+
+              <span className="eyebrow">
+                {isCancelledStatus(orderResult.status)
+                  ? "ORDER CANCELLED"
+                  : "ORDER CONFIRMED"}
+              </span>
+
+              <h2>
+                {isCancelledStatus(orderResult.status)
+                  ? "Your order has been cancelled successfully!"
+                  : "Your order has been placed successfully!"}
+              </h2>
+
+              <p>
+                <strong>Order ID:</strong> {orderResult.order_id}
+              </p>
+
+              <p>
+                <strong>Status:</strong> {orderResult.status}
+              </p>
+
+              {orderResult.total != null && (
+                <p>
+                  <strong>Total:</strong> {formatMoney(orderResult.total)}
+                </p>
+              )}
+
+              <div className="order-actions">
+                <button
+                  className="outline-button"
+                  onClick={() => trackOrder(orderResult.order_id)}
+                >
+                  Track This Order
+                </button>
+
+                {!isCancelledStatus(orderResult.status) && (
+                  <button
+                    className="remove-button cancel-order-button"
+                    onClick={() => cancelOrder(orderResult.order_id)}
+                  >
+                    Cancel This Order
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ORDER SUPPORT */}
+
+          <div className="order-panel tracking-panel">
+            <span className="eyebrow">ORDER SUPPORT</span>
+
+            <h2>Track or Cancel an Order</h2>
+
+            <p>Enter the Order ID you received after checkout.</p>
+
+            <input
+              className="order-id-input"
+              value={orderIdInput}
+              onChange={event => setOrderIdInput(event.target.value)}
+              placeholder="e.g. TG-1234ABCD"
+              aria-label="Order ID"
+            />
+
+            <div className="order-actions">
+              <button
+                className="primary-button"
+                onClick={() => trackOrder()}
+                disabled={!orderIdInput.trim()}
+              >
+                Track Order
+              </button>
+
+              <button
+                className="remove-button cancel-order-button"
+                onClick={() => cancelOrder()}
+                disabled={!orderIdInput.trim()}
+              >
+                Cancel Order
+              </button>
+            </div>
+
+            {tracking && (
+              <div className="tracking-details">
+                <h3>Order Details</h3>
+
+                <p>
+                  <strong>Order ID:</strong>{" "}
+                  {tracking.order_id || orderIdInput}
+                </p>
+
+                <p>
+                  <strong>Status:</strong> {tracking.status}
+                </p>
+
+                {tracking.total != null && (
+                  <p>
+                    <strong>Total:</strong> {formatMoney(tracking.total)}
+                  </p>
+                )}
+
+                {tracking.items?.length > 0 && (
+                  <div>
+                    <strong>Items:</strong>
+
+                    {tracking.items.map((item, index) => (
+                      <p key={item.dish_id || index}>
+                        {item.name} × {item.quantity}
+                      </p>
+                    ))}
+                  </div>
+                )}
+
+                {tracking.created_at && (
+                  <p>
+                    <strong>Order date:</strong>{" "}
+                    {new Date(tracking.created_at).toLocaleString("en-IN")}
+                  </p>
+                )}
+
+                {tracking.message && <p>{tracking.message}</p>}
+              </div>
+            )}
           </div>
 
         </section>
-      )}
 
-      {/* FEATURES */}
-      <section className="features">
+        {/* FEATURES */}
 
-        <h2>How Twiggy Genie works</h2>
+        <section className="features">
+          <span className="eyebrow">WHY TWIGGY GENIE</span>
 
-        <div className="feature-grid">
+          <h2>Good food. Smarter ordering.</h2>
 
-          <div>
-            🔎
-            <h3>Discover</h3>
-            <p>Find dishes that match your cravings.</p>
+          <p className="features-intro">
+            A simple way to discover dishes and place food orders.
+          </p>
+
+          <div className="feature-grid">
+
+            <a href="#results" className="feature-card">
+              <span className="feature-icon">🔎</span>
+              <h3>Discover Dishes</h3>
+              <p>Search available dishes from the menu dataset.</p>
+            </a>
+
+            <a href="#chat" className="feature-card">
+              <span className="feature-icon">💬</span>
+              <h3>Chat to Order</h3>
+              <p>
+                Describe your craving, choose a dish, and order through chat.
+              </p>
+            </a>
+
+            <a href="#checkout" className="feature-card">
+              <span className="feature-icon">📦</span>
+              <h3>Order Control</h3>
+              <p>
+                Review your basket, track orders, and request cancellations.
+              </p>
+            </a>
+
           </div>
+        </section>
 
-          <div>
-            🛒
-            <h3>Build your cart</h3>
-            <p>Add and manage your favourite meals.</p>
-          </div>
+      </main>
 
-          <div>
-            ✨
-            <h3>Order with AI</h3>
-            <p>Preview and confirm your order.</p>
-          </div>
+      {/* FOOTER */}
 
-        </div>
+      <footer className="footer">
+        <h3>Twiggy Genie</h3>
+        <p>Your AI Food Ordering Assistant</p>
 
-      </section>
+        <span>
+          © 2026 All Rights Reserved to Palak Bajpai (PB-devl).
+        </span>
+      </footer>
 
     </div>
   );
+}
+
+// ==========================================
+// API REQUEST FUNCTION
+// ==========================================
+
+async function request(path, options = {}, token = "") {
+  const headers = {
+    Accept: "application/json",
+    ...(options.headers || {})
+  };
+
+  if (options.body && !headers["Content-Type"]) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  let response;
+
+  try {
+    response = await fetch(`${API}${path}`, {
+      ...options,
+      headers
+    });
+  } catch {
+    throw new Error(
+      "Cannot connect to Twiggy Genie server. Please check that the backend is running."
+    );
+  }
+
+  const raw = await response.text();
+  let data = {};
+
+  try {
+    data = raw ? JSON.parse(raw) : {};
+  } catch {
+    data = { detail: raw };
+  }
+
+  if (!response.ok) {
+    const detail = data?.detail || data?.message || data?.error;
+
+    throw new Error(
+      typeof detail === "string"
+        ? detail
+        : `Request failed (${response.status})`
+    );
+  }
+
+  return data;
 }
 
 export default App;
