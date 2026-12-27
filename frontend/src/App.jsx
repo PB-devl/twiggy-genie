@@ -1,4 +1,3 @@
-
 import { useState, useEffect } from "react";
 import "./App.css";
 
@@ -25,7 +24,6 @@ function getDishEmoji(name = "") {
 
 function App() {
   const [query, setQuery] = useState("");
-  const [city, setCity] = useState("Bengaluru");
   const [diet, setDiet] = useState("veg");
 
   const [results, setResults] = useState([]);
@@ -35,9 +33,9 @@ function App() {
   const [accessToken, setAccessToken] = useState("");
   const [tokenLoading, setTokenLoading] = useState(true);
 
-  const [cartMessage, setCartMessage] = useState("");
   const [cart, setCart] = useState([]);
-  const [cartLoadingId, setCartLoadingId] = useState("");
+  const [cartMessage, setCartMessage] = useState("");
+  const [updatingDish, setUpdatingDish] = useState("");
 
   const [orderPreview, setOrderPreview] = useState(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -50,7 +48,10 @@ function App() {
   const [trackingOrder, setTrackingOrder] = useState(false);
   const [cancellingOrder, setCancellingOrder] = useState(false);
 
-  // 1. Generate access token
+  // ==========================================
+  // 1. GENERATE TOKEN
+  // ==========================================
+
   useEffect(() => {
     const createToken = async () => {
       try {
@@ -68,17 +69,13 @@ function App() {
         const data = await response.json();
 
         if (!response.ok) {
-          throw new Error(
-            typeof data.detail === "string"
-              ? data.detail
-              : JSON.stringify(data.detail || data)
-          );
+          throw new Error(data.detail || "Token generation failed");
         }
 
         const token = data.access_token || data.token;
 
         if (!token) {
-          throw new Error("Access token not received.");
+          throw new Error("Access token not received");
         }
 
         setAccessToken(token);
@@ -92,7 +89,18 @@ function App() {
     createToken();
   }, []);
 
-  // 2. Search food
+  // ==========================================
+  // 2. AUTH HEADERS
+  // ==========================================
+
+  const authHeaders = () => ({
+    Authorization: `Bearer ${accessToken}`,
+  });
+
+  // ==========================================
+  // 3. SEARCH FOOD
+  // ==========================================
+
   const searchFood = async () => {
     if (!query.trim()) {
       setError("Please enter a dish name.");
@@ -102,6 +110,10 @@ function App() {
     setLoading(true);
     setError("");
     setResults([]);
+
+    setOrderResult(null);
+    setTrackedOrder(null);
+    setOrderPreview(null);
 
     try {
       const params = new URLSearchParams({
@@ -122,7 +134,7 @@ function App() {
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.detail || "Food search failed.");
+        throw new Error(data.detail || "Search failed");
       }
 
       setResults((data.dishes || []).slice(0, 12));
@@ -137,25 +149,22 @@ function App() {
     }
   };
 
-  // 3. Fetch cart
+  // ==========================================
+  // 4. FETCH CART
+  // ==========================================
+
   const fetchCart = async () => {
     if (!accessToken) return;
 
     try {
       const response = await fetch(`${API}/cart`, {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
+        headers: authHeaders(),
       });
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(
-          typeof data.detail === "string"
-            ? data.detail
-            : JSON.stringify(data.detail || data)
-        );
+        throw new Error(data.detail || "Unable to load cart");
       }
 
       setCart(data.items || []);
@@ -165,24 +174,23 @@ function App() {
     }
   };
 
-  // 4. Add dish to cart
-  const addToCart = async (dish) => {
-    if (!accessToken) {
-      setCartMessage("Please wait. Preparing your account...");
-      return;
-    }
+  // ==========================================
+  // 5. ADD TO CART
+  // ==========================================
 
-    setCartLoadingId(dish.id);
-    setCartMessage("");
-    setOrderPreview(null);
+  const addToCart = async (dish) => {
+    if (!accessToken) return;
+
+    setUpdatingDish(dish.id);
     setError("");
+    setCartMessage("");
 
     try {
       const response = await fetch(`${API}/cart/items`, {
         method: "POST",
         headers: {
+          ...authHeaders(),
           "Content-Type": "application/json",
-          Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({
           dish_id: dish.id,
@@ -193,31 +201,122 @@ function App() {
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(
-          typeof data.detail === "string"
-            ? data.detail
-            : JSON.stringify(data.detail || data)
-        );
+        throw new Error(data.detail || "Unable to add dish");
       }
 
+      setCart(data.cart.items || []);
       setCartMessage(`${dish.name} added to cart! 🛒`);
-      await fetchCart();
+      setOrderPreview(null);
     } catch (err) {
       setCartMessage(err.message);
     } finally {
-      setCartLoadingId("");
+      setUpdatingDish("");
     }
   };
 
-  // 5. Calculate cart total
+  // ==========================================
+  // 6. UPDATE QUANTITY
+  // ==========================================
+
+  const updateQuantity = async (dishId, newQuantity) => {
+    if (!accessToken || updatingDish) return;
+
+    if (newQuantity < 0 || newQuantity > 50) return;
+
+    setUpdatingDish(dishId);
+    setCartMessage("");
+    setOrderPreview(null);
+
+    try {
+      const response = await fetch(
+        `${API}/cart/items/${encodeURIComponent(dishId)}`,
+        {
+          method: "PUT",
+          headers: {
+            ...authHeaders(),
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            quantity: newQuantity,
+          }),
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.detail || "Quantity update failed");
+      }
+
+      setCart(data.cart.items || []);
+      setCartMessage(
+        newQuantity === 0
+          ? "Item removed from cart."
+          : "Cart quantity updated successfully."
+      );
+    } catch (err) {
+      setCartMessage(err.message);
+    } finally {
+      setUpdatingDish("");
+    }
+  };
+
+  // ==========================================
+  // 7. REMOVE ITEM
+  // ==========================================
+
+  const removeItem = async (dishId) => {
+    if (!accessToken || updatingDish) return;
+
+    setUpdatingDish(dishId);
+    setCartMessage("");
+    setOrderPreview(null);
+
+    try {
+      const response = await fetch(
+        `${API}/cart/items/${encodeURIComponent(dishId)}`,
+        {
+          method: "DELETE",
+          headers: authHeaders(),
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.detail || "Unable to remove item");
+      }
+
+      setCart(data.cart.items || []);
+      setCartMessage("Item removed successfully.");
+    } catch (err) {
+      setCartMessage(err.message);
+    } finally {
+      setUpdatingDish("");
+    }
+  };
+
+  // ==========================================
+  // 8. CART TOTAL
+  // ==========================================
+
   const cartTotal = cart.reduce(
     (total, item) =>
-      total +
-      Number(item.price || 0) * Number(item.quantity || 0),
+      total + Number(item.line_total ?? (
+        Number(item.price) * Number(item.quantity)
+      )),
     0
   );
 
-  // 6. Preview order
+  const cartItemCount = cart.reduce(
+    (total, item) => total + Number(item.quantity),
+    0
+  );
+
+  // ==========================================
+  // 9. PREVIEW ORDER
+  // ==========================================
+
   const previewOrder = async () => {
     if (!accessToken || cart.length === 0) {
       setError("Please add a dish to your cart first.");
@@ -232,8 +331,8 @@ function App() {
       const response = await fetch(`${API}/orders/preview`, {
         method: "POST",
         headers: {
+          ...authHeaders(),
           "Content-Type": "application/json",
-          Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({}),
       });
@@ -241,12 +340,7 @@ function App() {
       const data = await response.json();
 
       if (!response.ok) {
-        const message =
-          typeof data.detail === "string"
-            ? data.detail
-            : JSON.stringify(data.detail || data);
-
-        throw new Error(message || "Order preview failed.");
+        throw new Error(data.detail || "Order preview failed");
       }
 
       setOrderPreview(data);
@@ -258,7 +352,10 @@ function App() {
     }
   };
 
-  // 7. Place order
+  // ==========================================
+  // 10. PLACE ORDER
+  // ==========================================
+
   const placeOrder = async () => {
     if (!orderPreview?.confirmation_id) {
       setError("Please preview your order first.");
@@ -277,8 +374,8 @@ function App() {
       const response = await fetch(`${API}/orders`, {
         method: "POST",
         headers: {
+          ...authHeaders(),
           "Content-Type": "application/json",
-          Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({
           confirmation_id: orderPreview.confirmation_id,
@@ -289,12 +386,7 @@ function App() {
       const data = await response.json();
 
       if (!response.ok) {
-        const message =
-          typeof data.detail === "string"
-            ? data.detail
-            : JSON.stringify(data.detail || data);
-
-        throw new Error(message || "Unable to place order.");
+        throw new Error(data.detail || "Unable to place order");
       }
 
       setOrderResult(data.order);
@@ -302,7 +394,7 @@ function App() {
       setTrackedOrder(null);
       setConfirmHighValue(false);
       setCart([]);
-      setCartMessage(data.message || "Order placed successfully! 🎉");
+      setCartMessage("Order placed successfully! 🎉");
     } catch (err) {
       setError(err.message);
     } finally {
@@ -310,7 +402,10 @@ function App() {
     }
   };
 
-  // 8. Track order
+  // ==========================================
+  // 11. TRACK ORDER
+  // ==========================================
+
   const trackOrder = async () => {
     if (!orderResult?.order_id) return;
 
@@ -322,16 +417,14 @@ function App() {
       const response = await fetch(
         `${API}/orders/${orderResult.order_id}`,
         {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
+          headers: authHeaders(),
         }
       );
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.detail || "Order tracking failed.");
+        throw new Error(data.detail || "Order tracking failed");
       }
 
       setTrackedOrder(data.order);
@@ -342,7 +435,10 @@ function App() {
     }
   };
 
-  // 9. Cancel order
+  // ==========================================
+  // 12. CANCEL ORDER
+  // ==========================================
+
   const cancelOrder = async () => {
     if (!orderResult?.order_id) return;
 
@@ -360,16 +456,14 @@ function App() {
         `${API}/orders/${orderResult.order_id}/cancel`,
         {
           method: "POST",
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
+          headers: authHeaders(),
         }
       );
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.detail || "Order cancellation failed.");
+        throw new Error(data.detail || "Cancellation failed");
       }
 
       setOrderResult((previous) => ({
@@ -386,17 +480,22 @@ function App() {
     }
   };
 
+  // ==========================================
+  // 13. FRONTEND UI
+  // ==========================================
+
   return (
     <div className="app">
 
-      {/* Navbar */}
+      {/* NAVBAR */}
       <nav className="navbar">
         <h2>🍽️ Twiggy Genie</h2>
         <span>AI Food Ordering Assistant</span>
       </nav>
 
-      {/* Hero */}
+      {/* HERO */}
       <main className="hero">
+
         <div className="hero-content">
 
           <span className="tag">
@@ -428,14 +527,6 @@ function App() {
           <div className="preferences">
 
             <label>
-              Your city
-              <input
-                value={city}
-                onChange={(e) => setCity(e.target.value)}
-              />
-            </label>
-
-            <label>
               Food preference
               <select
                 value={diet}
@@ -443,7 +534,6 @@ function App() {
               >
                 <option value="veg">Vegetarian</option>
                 <option value="nonveg">Non-Vegetarian</option>
-                <option value="jain">Jain</option>
                 <option value="">Any</option>
               </select>
             </label>
@@ -467,9 +557,10 @@ function App() {
           <h3>Good food. Smart choices.</h3>
           <p>Powered by Twiggy Genie AI</p>
         </div>
+
       </main>
 
-      {/* Messages */}
+      {/* MESSAGES */}
       {tokenLoading && (
         <p>Preparing your account...</p>
       )}
@@ -482,7 +573,7 @@ function App() {
         <p className="cart-message">{cartMessage}</p>
       )}
 
-      {/* Shopping Cart */}
+      {/* SHOPPING CART */}
       <section className="results-section">
 
         <h2>Your Shopping Cart 🛒</h2>
@@ -498,30 +589,88 @@ function App() {
         {cart.length === 0 ? (
           <p>Your cart is empty.</p>
         ) : (
-          <div className="results-grid">
+          <>
+            <div className="results-grid">
 
-            {cart.map((item, index) => (
-              <div
-                className="dish-card"
-                key={item.dish_id || item.id || index}
-              >
-                <div className="dish-emoji">
-                  {getDishEmoji(item.name || item.dish_name)}
+              {cart.map((item) => (
+                <div
+                  className="dish-card"
+                  key={item.dish_id}
+                >
+
+                  <div className="dish-emoji">
+                    {getDishEmoji(item.name)}
+                  </div>
+
+                  <h3>{item.name}</h3>
+
+                  <p>Price: ₹{item.price}</p>
+
+                  <div className="quantity-control">
+
+                    <button
+                      type="button"
+                      className="quantity-button"
+                      onClick={() =>
+                        updateQuantity(
+                          item.dish_id,
+                          item.quantity - 1
+                        )
+                      }
+                      disabled={
+                        updatingDish !== "" ||
+                        item.quantity <= 1
+                      }
+                    >
+                      −
+                    </button>
+
+                    <strong>{item.quantity}</strong>
+
+                    <button
+                      type="button"
+                      className="quantity-button"
+                      onClick={() =>
+                        updateQuantity(
+                          item.dish_id,
+                          item.quantity + 1
+                        )
+                      }
+                      disabled={
+                        updatingDish !== "" ||
+                        item.quantity >= 50
+                      }
+                    >
+                      +
+                    </button>
+
+                  </div>
+
+                  <p>
+                    Subtotal: ₹{item.line_total}
+                  </p>
+
+                  <button
+                    className="search-button"
+                    onClick={() => removeItem(item.dish_id)}
+                    disabled={updatingDish !== ""}
+                  >
+                    {updatingDish === item.dish_id
+                      ? "Updating..."
+                      : "Remove Item"}
+                  </button>
+
                 </div>
+              ))}
 
-                <h3>{item.name || item.dish_name}</h3>
+            </div>
 
-                <p>Quantity: {item.quantity}</p>
-                <p>Price: ₹{item.price}</p>
+            <div className="dish-card cart-summary">
 
-                <p>
-                  Subtotal: ₹
-                  {Number(item.price) * Number(item.quantity)}
-                </p>
-              </div>
-            ))}
+              <h2>Cart Summary</h2>
 
-            <div className="dish-card">
+              <p>Total Items: {cartItemCount}</p>
+
               <h2>Total Amount: ₹{cartTotal}</h2>
 
               <button
@@ -533,14 +682,14 @@ function App() {
                   ? "Preparing Preview..."
                   : "Preview Order"}
               </button>
-            </div>
 
-          </div>
+            </div>
+          </>
         )}
 
       </section>
 
-      {/* Order Preview */}
+      {/* ORDER PREVIEW */}
       {orderPreview && (
         <section className="results-section">
 
@@ -555,16 +704,11 @@ function App() {
                 <p>
                   {item.name} × {item.quantity}
                 </p>
-                <p>
-                  ₹
-                  {Number(item.price) * Number(item.quantity)}
-                </p>
+                <p>₹{item.line_total}</p>
               </div>
             ))}
 
             <h2>Total: ₹{orderPreview.total}</h2>
-
-            <p>Order preview generated successfully!</p>
 
             {orderPreview.total > 2000 && (
               <label>
@@ -597,7 +741,7 @@ function App() {
         </section>
       )}
 
-      {/* Order Confirmation */}
+      {/* ORDER CONFIRMATION */}
       {orderResult && (
         <section className="results-section">
 
@@ -663,7 +807,7 @@ function App() {
         </section>
       )}
 
-      {/* Food Search Results */}
+      {/* SEARCH RESULTS */}
       {results.length > 0 && (
         <section className="results-section">
 
@@ -672,7 +816,10 @@ function App() {
           <div className="results-grid">
 
             {results.map((dish) => (
-              <div className="dish-card" key={dish.id}>
+              <div
+                className="dish-card"
+                key={dish.id}
+              >
 
                 <div className="dish-emoji">
                   {getDishEmoji(dish.name)}
@@ -690,10 +837,10 @@ function App() {
                   disabled={
                     tokenLoading ||
                     !accessToken ||
-                    cartLoadingId === dish.id
+                    updatingDish !== ""
                   }
                 >
-                  {cartLoadingId === dish.id
+                  {updatingDish === dish.id
                     ? "Adding..."
                     : "Add to Cart 🛒"}
                 </button>
@@ -706,7 +853,7 @@ function App() {
         </section>
       )}
 
-      {/* Features */}
+      {/* FEATURES */}
       <section className="features">
 
         <h2>How Twiggy Genie works</h2>
@@ -722,7 +869,7 @@ function App() {
           <div>
             🛒
             <h3>Build your cart</h3>
-            <p>Add your favourite meals.</p>
+            <p>Add and manage your favourite meals.</p>
           </div>
 
           <div>

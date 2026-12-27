@@ -2,6 +2,8 @@ from backend.data import restaurants, dishes
 from fastapi import FastAPI, HTTPException, Query, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+import secrets
+from datetime import datetime, timedelta, timezone
 
 
 # ==========================================
@@ -24,10 +26,13 @@ app.add_middleware(
 
 
 # ==========================================
-# 2. IN-MEMORY CART STORAGE
+# 2. IN-MEMORY STORAGE
 # ==========================================
 
 carts = {}
+eval_tokens = {}
+confirmation_tokens = {}
+orders = {}
 
 
 # ==========================================
@@ -40,8 +45,98 @@ class CartItemRequest(BaseModel):
     quantity: int = Field(default=1, ge=1, le=50)
 
 
+class CartQuantityRequest(BaseModel):
+    quantity: int = Field(ge=0, le=50)
+
+
+class PreviewOrderRequest(BaseModel):
+    user_id: str = "demo-user"
+
+
+class PlaceOrderRequest(BaseModel):
+    user_id: str = "demo-user"
+    confirmation_id: str
+    confirm_over_2000: bool = False
+
+
 # ==========================================
-# 4. HOME AND HEALTH APIs
+# 4. AUTHENTICATION
+# ==========================================
+
+def get_authenticated_user(
+    authorization: str = Header(None)
+):
+    if not authorization:
+        raise HTTPException(
+            status_code=401,
+            detail="Authorization header is missing"
+        )
+
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid authorization format"
+        )
+
+    access_token = authorization.replace(
+        "Bearer ", "", 1
+    ).strip()
+
+    token_data = eval_tokens.get(access_token)
+
+    if not token_data:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired access token"
+        )
+
+    return token_data["user_id"]
+
+
+# ==========================================
+# 5. CART HELPER
+# ==========================================
+
+def build_cart(user_id: str):
+
+    user_cart = carts.get(user_id, {})
+    items = []
+    subtotal = 0
+
+    for dish_id, quantity in user_cart.items():
+
+        dish = next(
+            (d for d in dishes if d["id"] == dish_id),
+            None
+        )
+
+        if dish:
+            line_total = dish["price"] * quantity
+            subtotal += line_total
+
+            items.append({
+                "dish_id": dish_id,
+                "name": dish["name"],
+                "price": dish["price"],
+                "quantity": quantity,
+                "line_total": line_total,
+                "restaurant_id": dish["restaurant_id"]
+            })
+
+    return {
+        "user_id": user_id,
+        "items": items,
+        "item_count": sum(user_cart.values()),
+        "subtotal": subtotal
+    }
+
+
+def get_cart_snapshot(user_id: str):
+    return dict(carts.get(user_id, {}))
+
+
+# ==========================================
+# 6. HOME AND HEALTH
 # ==========================================
 
 @app.get("/")
@@ -62,7 +157,7 @@ def health():
 
 
 # ==========================================
-# 5. RESTAURANT SEARCH API
+# 7. RESTAURANT SEARCH
 # ==========================================
 
 @app.get("/restaurants")
@@ -100,7 +195,7 @@ def search_restaurants(
 
 
 # ==========================================
-# 6. RESTAURANT MENU API
+# 8. RESTAURANT MENU
 # ==========================================
 
 @app.get("/restaurants/{restaurant_id}/menu")
@@ -130,7 +225,7 @@ def get_menu(restaurant_id: str):
 
 
 # ==========================================
-# 7. DISH SEARCH API
+# 9. DISH SEARCH
 # ==========================================
 
 @app.get("/dishes/search")
@@ -163,73 +258,7 @@ def search_dishes(
 
 
 # ==========================================
-# 8. CART HELPER FUNCTION
-# ==========================================
-
-def build_cart(user_id: str):
-
-    user_cart = carts.get(user_id, {})
-    items = []
-    subtotal = 0
-
-    for dish_id, quantity in user_cart.items():
-
-        dish = next(
-            (d for d in dishes if d["id"] == dish_id),
-            None
-        )
-
-        if dish:
-            line_total = dish["price"] * quantity
-            subtotal += line_total
-
-            items.append({
-                "dish_id": dish_id,
-                "name": dish["name"],
-                "price": dish["price"],
-                "quantity": quantity,
-                "line_total": line_total,
-                "restaurant_id": dish["restaurant_id"]
-            })
-
-    return {
-        "user_id": user_id,
-        "items": items,
-        "item_count": sum(user_cart.values()),
-        "subtotal": subtotal
-    }
-# ==========================================
-# AUTHENTICATION HELPER
-# ==========================================
-eval_tokens = {}
-def get_authenticated_user(authorization: str = Header(None)):
-
-    if not authorization:
-        raise HTTPException(
-            status_code=401,
-            detail="Authorization header is missing"
-        )
-
-    if not authorization.startswith("Bearer "):
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid authorization format"
-        )
-
-    access_token = authorization.replace("Bearer ", "", 1).strip()
-
-    token_data = eval_tokens.get(access_token)
-
-    if not token_data:
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid or expired access token"
-        )
-
-    return token_data["user_id"]
-
-# ==========================================
-# 9. ADD TO CART API
+# 10. ADD TO CART
 # ==========================================
 
 @app.post("/cart/items")
@@ -270,17 +299,53 @@ def add_to_cart(
 
 
 # ==========================================
-# 10. VIEW CART API
+# 11. VIEW CART
 # ==========================================
 
 @app.get("/cart")
-def view_cart(user_id: str = Depends(get_authenticated_user)):
-
+def view_cart(
+    user_id: str = Depends(get_authenticated_user)
+):
     return build_cart(user_id)
 
 
 # ==========================================
-# 11. REMOVE ITEM FROM CART API
+# 12. UPDATE CART QUANTITY
+# ==========================================
+
+@app.put("/cart/items/{dish_id}")
+def update_cart_quantity(
+    dish_id: str,
+    request: CartQuantityRequest,
+    user_id: str = Depends(get_authenticated_user)
+):
+
+    user_cart = carts.get(user_id, {})
+
+    if dish_id not in user_cart:
+        raise HTTPException(
+            status_code=404,
+            detail="Dish not found in cart"
+        )
+
+    if request.quantity == 0:
+        del user_cart[dish_id]
+
+        return {
+            "message": "Dish removed from cart",
+            "cart": build_cart(user_id)
+        }
+
+    user_cart[dish_id] = request.quantity
+
+    return {
+        "message": "Cart quantity updated successfully",
+        "cart": build_cart(user_id)
+    }
+
+
+# ==========================================
+# 13. REMOVE ITEM FROM CART
 # ==========================================
 
 @app.delete("/cart/items/{dish_id}")
@@ -306,11 +371,13 @@ def remove_from_cart(
 
 
 # ==========================================
-# 12. CLEAR CART API
+# 14. CLEAR CART
 # ==========================================
 
 @app.delete("/cart")
-def clear_cart(user_id: str = Depends(get_authenticated_user)):
+def clear_cart(
+    user_id: str = Depends(get_authenticated_user)
+):
 
     carts[user_id] = {}
 
@@ -321,42 +388,15 @@ def clear_cart(user_id: str = Depends(get_authenticated_user)):
 
 
 # ==========================================
-# 13. ORDER MANAGEMENT SYSTEM
+# 15. ORDER PREVIEW
 # ==========================================
 
-import secrets
-from datetime import datetime, timedelta, timezone
-
-
-# Temporary storage
-confirmation_tokens = {}
-orders = {}
-
-
-class PreviewOrderRequest(BaseModel):
-    user_id: str = "demo-user"
-
-
-class PlaceOrderRequest(BaseModel):
-    user_id: str = "demo-user"
-    confirmation_id: str
-    confirm_over_2000: bool = False
-
-
-def get_cart_snapshot(user_id: str):
-    return dict(carts.get(user_id, {}))
-
-
-# ==========================================
-# 14. ORDER PREVIEW API
-# =========================================
 @app.post("/orders/preview")
 def preview_order(
     request: PreviewOrderRequest,
     user_id: str = Depends(get_authenticated_user)
 ):
 
-    
     cart = build_cart(user_id)
 
     if not cart["items"]:
@@ -365,7 +405,6 @@ def preview_order(
             detail="Your cart is empty"
         )
 
-    # A single order must belong to one restaurant
     restaurant_ids = {
         item["restaurant_id"] for item in cart["items"]
     }
@@ -399,7 +438,9 @@ def preview_order(
 
     confirmation_id = secrets.token_urlsafe(24)
 
-    expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+    expires_at = (
+        datetime.now(timezone.utc) + timedelta(minutes=5)
+    )
 
     confirmation_tokens[confirmation_id] = {
         "user_id": user_id,
@@ -428,13 +469,15 @@ def preview_order(
 
 
 # ==========================================
-# 15. PLACE ORDER API
+# 16. PLACE ORDER
 # ==========================================
+
 @app.post("/orders")
 def place_order(
     request: PlaceOrderRequest,
     user_id: str = Depends(get_authenticated_user)
 ):
+
     token = confirmation_tokens.get(request.confirmation_id)
 
     if not token:
@@ -473,7 +516,6 @@ def place_order(
             detail="Additional confirmation required for orders above Rs. 2000"
         )
 
-    # Consume confirmation ID
     token["used"] = True
 
     order_id = "TG-" + secrets.token_hex(4).upper()
@@ -489,7 +531,6 @@ def place_order(
 
     orders[order_id] = order
 
-    # Clear cart after successful order
     carts[user_id] = {}
 
     return {
@@ -499,7 +540,7 @@ def place_order(
 
 
 # ==========================================
-# 16. TRACK ORDER API
+# 17. TRACK ORDER
 # ==========================================
 
 @app.get("/orders/{order_id}")
@@ -507,7 +548,6 @@ def track_order(
     order_id: str,
     user_id: str = Depends(get_authenticated_user)
 ):
-
 
     order = orders.get(order_id)
 
@@ -524,7 +564,7 @@ def track_order(
 
 
 # ==========================================
-# 17. CANCEL ORDER API
+# 18. CANCEL ORDER
 # ==========================================
 
 @app.post("/orders/{order_id}/cancel")
@@ -532,7 +572,6 @@ def cancel_order(
     order_id: str,
     user_id: str = Depends(get_authenticated_user)
 ):
-
 
     order = orders.get(order_id)
 
@@ -556,8 +595,10 @@ def cancel_order(
         "status": order["status"]
     }
 
+
 # ==========================================
-#
+# 19. EVALUATION TOKEN
+# ==========================================
 
 @app.post("/api/eval/token")
 def create_eval_token(profile: dict):
@@ -569,7 +610,6 @@ def create_eval_token(profile: dict):
         )
 
     access_token = secrets.token_urlsafe(32)
-
     user_id = "user_" + secrets.token_hex(8)
 
     eval_tokens[access_token] = {
