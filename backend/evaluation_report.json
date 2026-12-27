@@ -1,0 +1,112 @@
+{
+  "project": "Twiggy Genie",
+  "generated_at": "2026-12-27T08:48:25.064519+00:00",
+  "evaluation_status": "completed",
+  "dataset": {
+    "total_intents": 40,
+    "valid_intents": 40,
+    "total_dishes": 3000,
+    "valid_dishes": 3000,
+    "total_restaurants": 120,
+    "dataset_validation_passed": true
+  },
+  "api_evaluation": {
+    "total_api_calls": 11,
+    "successful_calls": 11,
+    "failed_calls": 0,
+    "api_success_rate_percent": 100.0,
+    "average_api_latency_ms": 25.42,
+    "constraint_violations": null,
+    "note": "Natural-language intent execution and semantic constraint validation are not measured by this REST API smoke test.",
+    "details": [
+      {
+        "endpoint": "GET /health",
+        "expected_status": 200,
+        "actual_status": 200,
+        "latency_ms": 181.97,
+        "passed": true
+      },
+      {
+        "endpoint": "GET /cart",
+        "expected_status": 401,
+        "actual_status": 401,
+        "latency_ms": 6.81,
+        "passed": true
+      },
+      {
+        "endpoint": "POST /api/eval/token",
+        "expected_status": 200,
+        "actual_status": 200,
+        "latency_ms": 3.66,
+        "passed": true
+      },
+      {
+        "endpoint": "GET /restaurants?city=Bengaluru",
+        "expected_status": 200,
+        "actual_status": 200,
+        "latency_ms": 6.54,
+        "passed": true
+      },
+      {
+        "endpoint": "GET /restaurants/R001/menu",
+        "expected_status": 200,
+        "actual_status": 200,
+        "latency_ms": 17.01,
+        "passed": true
+      },
+      {
+        "endpoint": "POST /cart/items",
+        "expected_status": 200,
+        "actual_status": 200,
+        "latency_ms": 8.5,
+        "passed": true
+      },
+      {
+        "endpoint": "GET /cart",
+        "expected_status": 200,
+        "actual_status": 200,
+        "latency_ms": 10.18,
+        "passed": true
+      },
+      {
+        "endpoint": "POST /orders/preview",
+        "expected_status": 200,
+        "actual_status": 200,
+        "latency_ms": 12.73,
+        "passed": true
+      },
+      {
+        "endpoint": "POST /orders",
+        "expected_status": 200,
+        "actual_status": 200,
+        "latency_ms": 16.11,
+        "passed": true
+      },
+      {
+        "endpoint": "GET /orders/TG-CDCAC204",
+        "expected_status": 200,
+        "actual_status": 200,
+        "latency_ms": 12.68,
+        "passed": true
+      },
+      {
+        "endpoint": "POST /orders/TG-CDCAC204/cancel",
+        "expected_status": 200,
+        "actual_status": 200,
+        "latency_ms": 3.38,
+        "passed": true
+      }
+    ]
+  },
+  "api_workflow": {
+    "backend_health": {
+      "status": "healthy",
+      "restaurants": 120,
+      "dishes": 3000
+    },
+    "restaurants_found": 20,
+    "menu_dishes": 25,
+    "tested_order_total": 343,
+    "order_status_after_cancellation": "cancelled"
+  }
+}
