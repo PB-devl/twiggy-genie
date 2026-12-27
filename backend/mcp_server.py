@@ -1,23 +1,60 @@
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import FastMCP, Context
 import uvicorn
 import json
 import urllib.request
 import urllib.parse
 import urllib.error
 
-# Existing FastAPI backend
+
+# ==========================================
+# 1. CONFIGURATION
+# ==========================================
+
 API_BASE = "http://127.0.0.1:8000"
 
-# Create MCP server
 mcp = FastMCP(
     "Twiggy Genie",
     stateless_http=True,
     json_response=True
 )
 
-# Helper to communicate with FastAPI
-def api_request(method, path, params=None, payload=None):
+
+# ==========================================
+# 2. GET USER BEARER TOKEN
+# ==========================================
+
+def get_access_token(ctx: Context) -> str:
+
+    request = ctx.request_context.request
+
+    if request is None:
+        raise ValueError("HTTP request context is missing")
+
+    authorization = request.headers.get("authorization", "")
+
+    if not authorization.startswith("Bearer "):
+        raise ValueError("Missing or invalid Bearer token")
+
+    access_token = authorization[len("Bearer "):].strip()
+
+    if not access_token:
+        raise ValueError("Bearer token is empty")
+
+    return access_token
+
+
+# ==========================================
+# 3. FASTAPI COMMUNICATION
+# ==========================================
+
+def api_request(
+    method,
+    path,
+    params=None,
+    payload=None,
+    access_token=None
+):
 
     url = API_BASE + path
 
@@ -30,33 +67,55 @@ def api_request(method, path, params=None, payload=None):
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
 
+    headers = {
+        "Content-Type": "application/json"
+    }
+
+    if access_token:
+        headers["Authorization"] = f"Bearer {access_token}"
+
     request = urllib.request.Request(
         url,
         data=data,
         method=method,
-        headers={"Content-Type": "application/json"}
+        headers=headers
     )
 
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
-            return json.loads(response.read().decode("utf-8"))
+            return json.loads(
+                response.read().decode("utf-8")
+            )
 
     except urllib.error.HTTPError as error:
         message = error.read().decode("utf-8")
-        raise ValueError(f"Backend error {error.code}: {message}")
+        raise ValueError(
+            f"Backend error {error.code}: {message}"
+        )
 
     except urllib.error.URLError as error:
-        raise RuntimeError(f"Backend connection failed: {error}")
+        raise RuntimeError(
+            f"Backend connection failed: {error}"
+        )
 
-# 1. Health check
+
+# ==========================================
+# 4. HEALTH CHECK
+# ==========================================
+
 @mcp.tool()
-def health_check() -> str:
+def health_check() -> dict:
     """Check whether Twiggy Genie backend is available."""
 
-    result = api_request("GET", "/health")
-    return json.dumps(result)
+    return api_request(
+        "GET",
+        "/health"
+    )
 
-# 2. Search restaurants
+
+# ==========================================
+# 5. SEARCH RESTAURANTS
+# ==========================================
 
 @mcp.tool()
 def search_restaurants(
@@ -64,7 +123,7 @@ def search_restaurants(
     cuisine: str = "",
     query: str = ""
 ) -> dict:
-    """Search restaurants by city, cuisine or restaurant name."""
+    """Search restaurants by city, cuisine or name."""
 
     params = {}
 
@@ -77,14 +136,17 @@ def search_restaurants(
     if query:
         params["query"] = query
 
-    result = api_request(
+    return api_request(
         "GET",
         "/restaurants",
         params=params
     )
 
-    return result
-# 3. Get restaurant menu
+
+# ==========================================
+# 6. GET RESTAURANT MENU
+# ==========================================
+
 @mcp.tool()
 def get_menu(restaurant_id: str) -> dict:
     """Get all dishes available at a restaurant."""
@@ -94,98 +156,141 @@ def get_menu(restaurant_id: str) -> dict:
         f"/restaurants/{restaurant_id}/menu"
     )
 
-# 4. Add item to cart
+# ==========================================
+# 7. ADD ITEM TO CART
+# ==========================================
+
 @mcp.tool()
 def add_to_cart(
-    user_id: str,
+    ctx: Context,
     dish_id: str,
     quantity: int = 1
 ) -> dict:
-    """Add a dish to the user's shopping cart."""
+    """Add a dish to the authenticated user's cart."""
+
+    token = get_access_token(ctx)
 
     return api_request(
         "POST",
         "/cart/items",
         payload={
-            "user_id": user_id,
+            "user_id": "authenticated-user",
             "dish_id": dish_id,
             "quantity": quantity
-        }
+        },
+        access_token=token
     )
 
-# 5. View cart
+# ==========================================
+# 8. VIEW CART
+# ==========================================
+
 @mcp.tool()
-def view_cart(user_id: str) -> dict:
-    """View all items in the user's cart."""
+def view_cart(ctx: Context) -> dict:
+    """View the authenticated user's shopping cart."""
+
+    token = get_access_token(ctx)
 
     return api_request(
         "GET",
         "/cart",
-        params={"user_id": user_id}
+        access_token=token
     )
 
-# 6. Preview order
+
+# ==========================================
+# 9. PREVIEW ORDER
+# ==========================================
+
 @mcp.tool()
-def preview_order(user_id: str) -> dict:
-    """Preview the cart and generate an order confirmation ID."""
+def preview_order(ctx: Context) -> dict:
+    """Preview cart and generate confirmation ID."""
+
+    token = get_access_token(ctx)
 
     return api_request(
         "POST",
         "/orders/preview",
-        payload={"user_id": user_id}
+        payload={
+            "user_id": "authenticated-user"
+        },
+        access_token=token
     )
 
-# 7. Place order
+# ==========================================
+# 10. PLACE ORDER
+# ==========================================
+
 @mcp.tool()
 def place_order(
-    user_id: str,
+    ctx: Context,
     confirmation_id: str,
     confirm_over_2000: bool = False
 ) -> dict:
     """Place an order using a valid confirmation ID."""
 
+    token = get_access_token(ctx)
+
     return api_request(
         "POST",
         "/orders",
         payload={
-            "user_id": user_id,
+            "user_id": "authenticated-user",
             "confirmation_id": confirmation_id,
             "confirm_over_2000": confirm_over_2000
-        }
+        },
+        access_token=token
     )
 
-# 8. Track order
+# ==========================================
+# 11. TRACK ORDER
+# ==========================================
+
 @mcp.tool()
 def track_order(
     order_id: str,
-    user_id: str
+    ctx: Context
 ) -> dict:
-    """Get the current status of an order."""
+    """Track an order belonging to the authenticated user."""
+
+    token = get_access_token(ctx)
 
     return api_request(
         "GET",
         f"/orders/{order_id}",
-        params={"user_id": user_id}
+        access_token=token
     )
 
-# 9. Cancel order
+
+# ==========================================
+# 12. CANCEL ORDER
+# ==========================================
+
 @mcp.tool()
 def cancel_order(
     order_id: str,
-    user_id: str
+    ctx: Context
 ) -> dict:
-    """Cancel an eligible confirmed order."""
+    """Cancel an eligible order belonging to the authenticated user."""
+
+    token = get_access_token(ctx)
 
     return api_request(
         "POST",
         f"/orders/{order_id}/cancel",
-        params={"user_id": user_id}
+        access_token=token
     )
 
-# Streamable HTTP endpoint
+
+# ==========================================
+# 13. STREAMABLE HTTP SERVER
+# ==========================================
+
 app = mcp.streamable_http_app()
 
+
 if __name__ == "__main__":
+
     uvicorn.run(
         app,
         host="127.0.0.1",
