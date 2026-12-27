@@ -1,6 +1,6 @@
 {
   "project": "Twiggy Genie",
-  "generated_at": "2026-12-27T08:48:25.064519+00:00",
+  "generated_at": "2026-12-27T15:30:00.772698+00:00",
   "evaluation_status": "completed",
   "dataset": {
     "total_intents": 40,
@@ -15,7 +15,7 @@
     "successful_calls": 11,
     "failed_calls": 0,
     "api_success_rate_percent": 100.0,
-    "average_api_latency_ms": 25.42,
+    "average_api_latency_ms": 49.71,
     "constraint_violations": null,
     "note": "Natural-language intent execution and semantic constraint validation are not measured by this REST API smoke test.",
     "details": [
@@ -23,77 +23,77 @@
         "endpoint": "GET /health",
         "expected_status": 200,
         "actual_status": 200,
-        "latency_ms": 181.97,
+        "latency_ms": 506.27,
         "passed": true
       },
       {
         "endpoint": "GET /cart",
         "expected_status": 401,
         "actual_status": 401,
-        "latency_ms": 6.81,
+        "latency_ms": 2.92,
         "passed": true
       },
       {
         "endpoint": "POST /api/eval/token",
         "expected_status": 200,
         "actual_status": 200,
-        "latency_ms": 3.66,
+        "latency_ms": 2.69,
         "passed": true
       },
       {
         "endpoint": "GET /restaurants?city=Bengaluru",
         "expected_status": 200,
         "actual_status": 200,
-        "latency_ms": 6.54,
+        "latency_ms": 4.65,
         "passed": true
       },
       {
         "endpoint": "GET /restaurants/R001/menu",
         "expected_status": 200,
         "actual_status": 200,
-        "latency_ms": 17.01,
+        "latency_ms": 5.12,
         "passed": true
       },
       {
         "endpoint": "POST /cart/items",
         "expected_status": 200,
         "actual_status": 200,
-        "latency_ms": 8.5,
+        "latency_ms": 3.14,
         "passed": true
       },
       {
         "endpoint": "GET /cart",
         "expected_status": 200,
         "actual_status": 200,
-        "latency_ms": 10.18,
+        "latency_ms": 3.16,
         "passed": true
       },
       {
         "endpoint": "POST /orders/preview",
         "expected_status": 200,
         "actual_status": 200,
-        "latency_ms": 12.73,
+        "latency_ms": 5.09,
         "passed": true
       },
       {
         "endpoint": "POST /orders",
         "expected_status": 200,
         "actual_status": 200,
-        "latency_ms": 16.11,
+        "latency_ms": 4.47,
         "passed": true
       },
       {
-        "endpoint": "GET /orders/TG-CDCAC204",
+        "endpoint": "GET /orders/TG-BD21434A",
         "expected_status": 200,
         "actual_status": 200,
-        "latency_ms": 12.68,
+        "latency_ms": 4.96,
         "passed": true
       },
       {
-        "endpoint": "POST /orders/TG-CDCAC204/cancel",
+        "endpoint": "POST /orders/TG-BD21434A/cancel",
         "expected_status": 200,
         "actual_status": 200,
-        "latency_ms": 3.38,
+        "latency_ms": 4.29,
         "passed": true
       }
     ]
